@@ -30,14 +30,19 @@ mod linux;
 use crate::linux::vstate;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 mod terminal;
 pub mod worker;
 
 #[cfg(target_os = "macos")]
 use macos::vstate;
+#[cfg(target_os = "windows")]
+use crate::windows::vstate;
 
 use std::fmt::{Display, Formatter};
 use std::io;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::io::AsRawFd;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,7 +65,9 @@ use devices::legacy::IrqChip;
 use devices::virtio::VmmExitObserver;
 use devices::{BusDevice, DeviceType};
 use kernel::cmdline::Cmdline as KernelCmdline;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use polly::event_manager::{self, EventManager, Subscriber};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use utils::epoll::{EpollEvent, EventSet};
 use utils::eventfd::EventFd;
 use vm_memory::GuestMemoryMmap;
@@ -267,6 +274,11 @@ impl Vmm {
         Ok(())
     }
 
+    #[cfg(target_os = "windows")]
+    pub fn resume_vcpus(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Configures the system for boot.
     pub fn configure_system(
         &self,
@@ -398,6 +410,7 @@ impl Vmm {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Subscriber for Vmm {
     /// Handle a read event (EPOLLIN).
     fn process(&mut self, event: &EpollEvent, _: &mut EventManager) {

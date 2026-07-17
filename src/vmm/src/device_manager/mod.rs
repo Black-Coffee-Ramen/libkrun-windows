@@ -16,7 +16,7 @@ pub mod shm;
 pub mod kvm;
 #[cfg(target_os = "linux")]
 pub use self::kvm::mmio;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub mod hvf;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use self::hvf::mmio;

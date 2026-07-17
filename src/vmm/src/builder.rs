@@ -46,8 +46,10 @@ use crate::vmm_config::net::NetBuilder;
 use devices::legacy::Cmos;
 #[cfg(all(target_os = "linux", target_arch = "riscv64"))]
 use devices::legacy::KvmAia;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 use devices::legacy::KvmIoapic;
+#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+use devices::legacy::WhpIoapic;
 use devices::legacy::Serial;
 #[cfg(target_os = "macos")]
 use devices::legacy::VcpuList;
@@ -629,9 +631,13 @@ pub fn build_microvm(
         kernel_cmdline.insert_str(cmdline).unwrap();
     }
 
-    #[cfg(not(feature = "tee"))]
+    #[cfg(all(not(feature = "tee"), not(target_os = "windows")))]
     #[allow(unused_mut)]
     let mut vm = setup_vm(&guest_memory, vm_resources.nested_enabled)?;
+
+    #[cfg(all(not(feature = "tee"), target_os = "windows"))]
+    #[allow(unused_mut)]
+    let mut vm = setup_vm_windows(&guest_memory, vm_resources)?;
 
     #[cfg(feature = "tee")]
     let (_kvm, vm) = {
@@ -842,7 +848,38 @@ pub fn build_microvm(
     let intc: IrqChip;
     // For x86_64 we need to create the interrupt controller before calling `KVM_CREATE_VCPUS`
     // while on aarch64 we need to do it the other way around.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    {
+        intc = Arc::new(Mutex::new(IrqChipDevice::new(Box::new(WhpIoapic::new(
+            vm.whp_vm(),
+        )))));
+
+        attach_legacy_devices(
+            &vm,
+            vm_resources.split_irqchip,
+            &mut pio_device_manager,
+            &mut mmio_device_manager,
+            Some(intc.clone()),
+        )?;
+
+        let kernel_boot = vm_resources.firmware_config.is_none() && !cfg!(feature = "tee");
+
+        vcpus = create_vcpus_x86_64(
+            &vm,
+            &vcpu_config,
+            &guest_memory,
+            payload_config.entry_addr,
+            &pio_device_manager.io_bus,
+            &exit_evt,
+            kernel_boot,
+            payload_config.pvh,
+            #[cfg(feature = "tee")]
+            _sender,
+        )
+        .map_err(StartMicrovmError::Internal)?;
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
     {
         let ioapic: Box<dyn IrqChipT> = if vm_resources.split_irqchip {
             Box::new(
@@ -1159,6 +1196,12 @@ pub fn build_microvm(
         }
 
         println!("Starting TEE/microVM.");
+    }
+
+    #[cfg(target_os = "windows")]
+    for vcpu in vcpus.iter_mut() {
+        vcpu.set_mmio_bus(vmm.mmio_device_manager.bus.clone());
+        vcpu.set_io_bus(vmm.pio_device_manager.io_bus.clone());
     }
 
     vmm.start_vcpus(vcpus)
@@ -1833,6 +1876,20 @@ pub(crate) fn setup_vm(
     Ok(vm)
 }
 
+#[cfg(target_os = "windows")]
+pub(crate) fn setup_vm_windows(
+    guest_memory: &GuestMemoryMmap,
+    vm_resources: &VmResources,
+) -> std::result::Result<Vm, StartMicrovmError> {
+    let mut vm = vstate::Vm::new(vm_resources.vm_config())
+        .map_err(Error::Vm)
+        .map_err(StartMicrovmError::Internal)?;
+    vm.memory_init(guest_memory)
+        .map_err(Error::Vm)
+        .map_err(StartMicrovmError::Internal)?;
+    Ok(vm)
+}
+
 /// Sets up the serial device.
 pub fn setup_serial_device(
     event_manager: &mut EventManager,
@@ -1855,7 +1912,7 @@ pub fn setup_serial_device(
     Ok(serial)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
 fn attach_legacy_devices(
     vm: &Vm,
     split_irqchip: bool,
@@ -1960,7 +2017,23 @@ fn attach_legacy_devices(
     Ok(())
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+fn attach_legacy_devices(
+    _vm: &Vm,
+    _split_irqchip: bool,
+    pio_device_manager: &mut PortIODeviceManager,
+    _mmio_device_manager: &mut MMIODeviceManager,
+    _intc: Option<Arc<Mutex<IrqChipDevice>>>,
+) -> std::result::Result<(), StartMicrovmError> {
+    pio_device_manager
+        .register_devices()
+        .map_err(Error::LegacyIOBus)
+        .map_err(StartMicrovmError::Internal)?;
+
+    Ok(())
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
 #[allow(clippy::too_many_arguments)]
 fn create_vcpus_x86_64(
     vm: &Vm,
@@ -1990,6 +2063,29 @@ fn create_vcpus_x86_64(
         vcpu.configure_x86_64(guest_mem, entry_addr, vcpu_config, kernel_boot, pvh)
             .map_err(Error::Vcpu)?;
 
+        vcpus.push(vcpu);
+    }
+    Ok(vcpus)
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+#[allow(clippy::too_many_arguments)]
+fn create_vcpus_x86_64(
+    vm: &Vm,
+    vcpu_config: &VcpuConfig,
+    _guest_mem: &GuestMemoryMmap,
+    _entry_addr: GuestAddress,
+    io_bus: &devices::Bus,
+    _exit_evt: &EventFd,
+    _kernel_boot: bool,
+    _pvh: bool,
+    #[cfg(feature = "tee")] _pm_sender: Sender<WorkerMessage>,
+) -> super::Result<Vec<Vcpu>> {
+    let mut vcpus = Vec::with_capacity(vcpu_config.vcpu_count as usize);
+    for cpu_index in 0..vcpu_config.vcpu_count {
+        let mut vcpu = vm.create_vcpu(cpu_index).map_err(Error::Vcpu)?;
+        vcpu.configure(vcpu_config).map_err(Error::Vcpu)?;
+        vcpu.set_io_bus(io_bus.clone());
         vcpus.push(vcpu);
     }
     Ok(vcpus)
