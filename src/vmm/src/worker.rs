@@ -1,20 +1,20 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
-#[cfg(all(feature = "tee", target_arch = "x86_64"))]
+#[cfg(all(feature = "tee", target_arch = "x86_64", not(target_os = "windows")))]
 use utils::worker_message::MemoryProperties;
 use utils::worker_message::WorkerMessage;
 
 use crossbeam_channel::Receiver;
-#[cfg(all(feature = "tee", target_arch = "x86_64"))]
+#[cfg(all(feature = "tee", target_arch = "x86_64", not(target_os = "windows")))]
 use crossbeam_channel::Sender;
-#[cfg(all(feature = "tee", target_arch = "x86_64"))]
+#[cfg(all(feature = "tee", target_arch = "x86_64", not(target_os = "windows")))]
 use kvm_bindings::{KVM_MEMORY_ATTRIBUTE_PRIVATE, kvm_memory_attributes};
-#[cfg(all(feature = "tee", target_arch = "x86_64"))]
+#[cfg(all(feature = "tee", target_arch = "x86_64", not(target_os = "windows")))]
 use libc::{FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, MADV_DONTNEED, fallocate, madvise};
-#[cfg(all(feature = "tee", target_arch = "x86_64"))]
+#[cfg(all(feature = "tee", target_arch = "x86_64", not(target_os = "windows")))]
 use std::ffi::c_void;
-#[cfg(all(feature = "tee", target_arch = "x86_64"))]
+#[cfg(all(feature = "tee", target_arch = "x86_64", not(target_os = "windows")))]
 use vm_memory::{
     Address, GuestAddress, GuestMemoryRegion, MemoryRegionAddress, guest_memory::GuestMemory,
 };
@@ -34,6 +34,8 @@ pub fn start_worker_thread(
                     Ok(message) => vmm.lock().unwrap().match_worker_message(message),
                     #[cfg(target_os = "linux")]
                     Ok(message) => vmm.lock().unwrap().match_worker_message(message),
+                    #[cfg(target_os = "windows")]
+                    Ok(_) => {}
                 }
             }
         })?;
@@ -47,7 +49,7 @@ impl super::Vmm {
             WorkerMessage::GpuAddMapping(s, h, g, l) => self.add_mapping(s, h, g, l),
             #[cfg(target_os = "macos")]
             WorkerMessage::GpuRemoveMapping(s, g, l) => self.remove_mapping(s, g, l),
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
             WorkerMessage::GsiRoute(sender, entries) => {
                 let mut routing = kvm_bindings::KvmIrqRouting::new(entries.len()).unwrap();
                 let routing_entries = routing.as_mut_slice();
@@ -56,12 +58,13 @@ impl super::Vmm {
                     .send(self.vm.fd().set_gsi_routing(&routing).is_ok())
                     .unwrap();
             }
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
             WorkerMessage::IrqLine(sender, irq, active) => {
                 sender
                     .send(self.vm.fd().set_irq_line(irq, active).is_ok())
                     .unwrap();
             }
+            #[cfg(not(target_os = "windows"))]
             WorkerMessage::ConvertMemory(_sender, _properties) => {
                 #[cfg(all(feature = "tee", target_arch = "x86_64"))]
                 {
@@ -76,7 +79,7 @@ impl super::Vmm {
         }
     }
 
-    #[cfg(all(feature = "tee", target_arch = "x86_64"))]
+    #[cfg(all(feature = "tee", target_arch = "x86_64", not(target_os = "windows")))]
     fn convert_memory(&self, sender: Sender<bool>, properties: MemoryProperties) {
         let Some((guest_memfd, region_start)) = self.kvm_vm().guest_memfd_get(properties.gpa)
         else {

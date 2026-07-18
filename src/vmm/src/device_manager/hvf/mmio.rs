@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::{fmt, io};
 
+#[cfg(all(target_arch = "aarch64", not(target_os = "windows")))]
 use devices::fdt::DeviceInfoForFDT;
 use devices::legacy::IrqChip;
 use devices::{BusDevice, DeviceType};
@@ -133,7 +134,7 @@ impl MMIODeviceManager {
         Ok(ret)
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(target_os = "windows")))]
     /// Register an early console at some MMIO address.
     pub fn register_mmio_serial(
         &mut self,
@@ -179,7 +180,7 @@ impl MMIODeviceManager {
         Ok(())
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(target_os = "windows")))]
     /// Register a MMIO RTC device.
     pub fn register_mmio_rtc(&mut self, _vm: &Vm, _intc: IrqChip) -> Result<()> {
         if self.irq > self.last_irq {
@@ -308,7 +309,7 @@ pub struct MMIODeviceInfo {
     len: u64,
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", not(target_os = "windows")))]
 impl DeviceInfoForFDT for MMIODeviceInfo {
     fn addr(&self) -> u64 {
         self.addr

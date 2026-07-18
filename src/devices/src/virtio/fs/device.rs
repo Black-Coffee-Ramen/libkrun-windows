@@ -23,7 +23,7 @@ use super::virtual_entry::VirtualDirEntry;
 use super::worker::FsWorker;
 use super::{defs, defs::uapi};
 use crate::virtio::InterruptTransport;
-use crate::virtio::passthrough::PermissionSemantics;
+use crate::virtio::fs::passthrough::PermissionSemantics;
 
 #[derive(Copy, Clone)]
 #[repr(C, packed)]
@@ -86,7 +86,6 @@ impl Fs {
 
         let fs_cfg = shared_dir.map(|root_dir| passthrough::Config {
             root_dir,
-            semantics,
             attr_timeout,
             ..Default::default()
         });

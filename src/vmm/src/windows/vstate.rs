@@ -15,7 +15,7 @@ use std::thread;
 
 use arch::x86_64::windows::{msr, regs};
 use log::{debug, error, info, warn};
-use vm_memory::{Address, GuestMemory, GuestMemoryError, GuestMemoryMmap};
+use vm_memory::{Address, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion};
 use whp::{
     check_hypervisor, InterruptDestinationMode, InterruptRequest, InterruptTriggerMode,
     InterruptType, VcpuExitReason, WhpEmulator, WhpVcpu, WhpVm,
@@ -24,8 +24,8 @@ use whp::{
 use windows_sys::Win32::Foundation::{E_FAIL, S_OK};
 use windows_sys::Win32::System::Hypervisor::{
     WHV_EMULATOR_CALLBACKS, WHV_EMULATOR_IO_ACCESS_INFO, WHV_EMULATOR_MEMORY_ACCESS_INFO,
-    WHV_GUEST_PHYSICAL_ADDRESS, WHV_GUEST_VIRTUAL_ADDRESS, WHV_REGISTER_NAME,
-    WHV_REGISTER_VALUE, WHV_TRANSLATE_GVA_FLAGS, WHV_TRANSLATE_GVA_RESULT_CODE,
+    WHV_REGISTER_NAME, WHV_REGISTER_VALUE, WHV_TRANSLATE_GVA_FLAGS, WHV_TRANSLATE_GVA_RESULT,
+    WHV_TRANSLATE_GVA_RESULT_CODE,
     WHvGetVirtualProcessorRegisters, WHvSetVirtualProcessorRegisters, WHvTranslateGva,
 };
 
@@ -255,7 +255,7 @@ impl Drop for Vm {
         for mapping in self.mappings.iter().rev() {
             let hr = unsafe {
                 windows_sys::Win32::System::Hypervisor::WHvUnmapGpaRange(
-                    self.partition_handle(),
+                    self.whp_partition_handle(),
                     mapping.guest_addr,
                     mapping.size,
                 )
@@ -346,11 +346,11 @@ impl Vcpu {
         context: *const c_void,
         io_access: *mut WHV_EMULATOR_IO_ACCESS_INFO,
     ) -> i32 {
-        let vcpu = &mut *(context as *mut Vcpu);
+        let vcpu = unsafe { &mut *(context as *mut Vcpu) };
         let Some(bus) = vcpu.io_bus.as_ref() else {
             return E_FAIL;
         };
-        let access = &mut *io_access;
+        let access = unsafe { &mut *io_access };
         let size = access.AccessSize as usize;
         let mut data = access.Data.to_le_bytes();
         if size == 0 || size > data.len() {
@@ -362,7 +362,7 @@ impl Vcpu {
         } else {
             let ok = bus.read(vcpu.cpu_id as u64, access.Port as u64, &mut data[..size]);
             if ok {
-                access.Data = u64::from_le_bytes(data);
+                access.Data = u32::from_le_bytes(data);
             }
             ok
         };
@@ -378,11 +378,11 @@ impl Vcpu {
         context: *const c_void,
         memory_access: *mut WHV_EMULATOR_MEMORY_ACCESS_INFO,
     ) -> i32 {
-        let vcpu = &mut *(context as *mut Vcpu);
+        let vcpu = unsafe { &mut *(context as *mut Vcpu) };
         let Some(bus) = vcpu.mmio_bus.as_ref() else {
             return E_FAIL;
         };
-        let access = &mut *memory_access;
+        let access = unsafe { &mut *memory_access };
         let size = access.AccessSize as usize;
         if size == 0 || size > access.Data.len() {
             return E_FAIL;
@@ -408,17 +408,19 @@ impl Vcpu {
         register_count: u32,
         register_values: *mut WHV_REGISTER_VALUE,
     ) -> i32 {
-        let vcpu = &mut *(context as *mut Vcpu);
-        let names = slice::from_raw_parts(register_names, register_count as usize);
-        let values = slice::from_raw_parts_mut(register_values, register_count as usize);
-        let hr = WHvGetVirtualProcessorRegisters(
-            vcpu.whp_vcpu.partition_handle(),
-            vcpu.cpu_id,
-            names.as_ptr(),
-            register_count,
-            values.as_mut_ptr(),
-        );
-        hr
+        let vcpu = unsafe { &mut *(context as *mut Vcpu) };
+        let names = unsafe { slice::from_raw_parts(register_names, register_count as usize) };
+        let values =
+            unsafe { slice::from_raw_parts_mut(register_values, register_count as usize) };
+        unsafe {
+            WHvGetVirtualProcessorRegisters(
+                vcpu.whp_vcpu.partition_handle(),
+                vcpu.cpu_id,
+                names.as_ptr(),
+                register_count,
+                values.as_mut_ptr(),
+            )
+        }
     }
 
     unsafe extern "system" fn emulator_set_regs_callback(
@@ -427,35 +429,43 @@ impl Vcpu {
         register_count: u32,
         register_values: *const WHV_REGISTER_VALUE,
     ) -> i32 {
-        let vcpu = &mut *(context as *mut Vcpu);
-        let names = slice::from_raw_parts(register_names, register_count as usize);
-        let values = slice::from_raw_parts(register_values, register_count as usize);
-        let hr = WHvSetVirtualProcessorRegisters(
-            vcpu.whp_vcpu.partition_handle(),
-            vcpu.cpu_id,
-            names.as_ptr(),
-            register_count,
-            values.as_ptr(),
-        );
-        hr
+        let vcpu = unsafe { &mut *(context as *mut Vcpu) };
+        let names = unsafe { slice::from_raw_parts(register_names, register_count as usize) };
+        let values = unsafe { slice::from_raw_parts(register_values, register_count as usize) };
+        unsafe {
+            WHvSetVirtualProcessorRegisters(
+                vcpu.whp_vcpu.partition_handle(),
+                vcpu.cpu_id,
+                names.as_ptr(),
+                register_count,
+                values.as_ptr(),
+            )
+        }
     }
 
     unsafe extern "system" fn emulator_translate_gva_page_callback(
         context: *const c_void,
-        gva_page: WHV_GUEST_VIRTUAL_ADDRESS,
+        gva_page: u64,
         translate_flags: WHV_TRANSLATE_GVA_FLAGS,
         translation_result: *mut WHV_TRANSLATE_GVA_RESULT_CODE,
-        gpa_page: *mut WHV_GUEST_PHYSICAL_ADDRESS,
+        gpa_page: *mut u64,
     ) -> i32 {
-        let vcpu = &mut *(context as *mut Vcpu);
-        WHvTranslateGva(
-            vcpu.whp_vcpu.partition_handle(),
-            vcpu.cpu_id,
-            gva_page,
-            translate_flags,
-            translation_result,
-            gpa_page,
-        )
+        let vcpu = unsafe { &mut *(context as *mut Vcpu) };
+        let mut result = WHV_TRANSLATE_GVA_RESULT::default();
+        let hr = unsafe {
+            WHvTranslateGva(
+                vcpu.whp_vcpu.partition_handle(),
+                vcpu.cpu_id,
+                gva_page,
+                translate_flags,
+                &mut result,
+                gpa_page,
+            )
+        };
+        unsafe {
+            *translation_result = result.ResultCode;
+        }
+        hr
     }
 
     /// Handles a WHP exit by servicing CPU state transitions and basic device traps.
@@ -544,7 +554,7 @@ impl Vcpu {
     }
 
     /// Starts the vCPU on its own thread and returns a control handle.
-    pub fn start_threaded(mut self) -> Result<VcpuHandle> {
+    pub fn start_threaded(self) -> Result<VcpuHandle> {
         let (event_sender, event_receiver) = mpsc::channel();
         let (response_sender, response_receiver) = mpsc::channel();
         let vcpu_thread = thread::Builder::new()

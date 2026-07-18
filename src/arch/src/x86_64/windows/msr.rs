@@ -3,7 +3,7 @@
 
 use crate::x86_64::msr::{MTRR_ENABLE, MTRR_MEM_TYPE_WB};
 
-use super::super::msr::Error;
+pub use super::super::msr::Error;
 use windows_sys::Win32::System::Hypervisor::{
     WHV_REGISTER_NAME, WHvX64RegisterCstar, WHvX64RegisterLstar, WHvX64RegisterMsrMtrrDefType,
     WHvX64RegisterSfmask, WHvX64RegisterStar, WHvX64RegisterSysenterCs, WHvX64RegisterSysenterEip,

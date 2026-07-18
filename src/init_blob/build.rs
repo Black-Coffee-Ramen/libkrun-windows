@@ -161,6 +161,10 @@ fn build_rust_init() -> PathBuf {
 }
 
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() != "linux" {
+        println!("cargo:warning=Skipping init build on non-Linux target");
+        return;
+    }
     let init_binary_path = env::var_os("KRUN_INIT_BINARY_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(build_rust_init);

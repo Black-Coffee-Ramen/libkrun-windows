@@ -37,8 +37,10 @@ use super::{Error, Vmm};
 use crate::device_manager::legacy::PortIODeviceManager;
 use crate::device_manager::mmio::MMIODeviceManager;
 use crate::resources::{
-    DefaultVirtioConsoleConfig, PortConfig, TsiFlags, VirtioConsoleConfigMode, VmResources,
+    DefaultVirtioConsoleConfig, PortConfig, VirtioConsoleConfigMode, VmResources,
 };
+#[cfg(not(target_os = "windows"))]
+use crate::resources::TsiFlags;
 use crate::vmm_config::external_kernel::{ExternalKernel, KernelFormat};
 #[cfg(feature = "net")]
 use crate::vmm_config::net::NetBuilder;
@@ -55,14 +57,16 @@ use devices::legacy::Serial;
 use devices::legacy::VcpuList;
 #[cfg(target_os = "macos")]
 use devices::legacy::{GicV3, HvfGicV3};
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
 use devices::legacy::{IoApic, IrqChipT};
 use devices::legacy::{IrqChip, IrqChipDevice};
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 use devices::legacy::{KvmGicV2, KvmGicV3};
 #[cfg(not(any(feature = "tee", feature = "aws-nitro")))]
 use devices::virtio::passthrough::PermissionSemantics;
-use devices::virtio::{MmioTransport, PortDescription, VirtioDevice, Vsock, port_io};
+#[cfg(not(target_os = "windows"))]
+use devices::virtio::Vsock;
+use devices::virtio::{MmioTransport, PortDescription, VirtioDevice, port_io};
 
 #[cfg(feature = "tee")]
 use kbs_types::Tee;
@@ -85,6 +89,8 @@ use crate::vstate::KvmContext;
 #[cfg(all(target_os = "linux", feature = "tee"))]
 use crate::vstate::MeasuredRegion;
 use crate::vstate::{Error as VstateError, Vcpu, VcpuConfig, Vm};
+#[cfg(target_os = "windows")]
+use crate::windows::vstate;
 use arch::{ArchMemoryInfo, InitrdConfig};
 use device_manager::shm::ShmManager;
 #[cfg(feature = "gpu")]
@@ -102,7 +108,7 @@ use krun_display::IntoDisplayBackend;
 use kvm_bindings::KVM_MAX_CPUID_ENTRIES;
 #[cfg(unix)]
 use libc::{STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO};
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", unix))]
 use linux_loader::loader::{self, KernelLoader};
 #[cfg(unix)]
 use nix::unistd::isatty;
@@ -141,6 +147,7 @@ pub enum StartMicrovmError {
     /// Cannot open the file containing the kernel code.
     ElfOpenKernel(io::Error),
     /// Cannot load the kernel into the VM.
+    #[cfg(unix)]
     ElfLoadKernel(linux_loader::loader::Error),
     /// The firmware can't be loaded into the provided memory address.
     FirmwareInvalidAddress(vm_memory::GuestMemoryError),
@@ -153,6 +160,7 @@ pub enum StartMicrovmError {
     /// Cannot find compressed kernel in file.
     ImageBz2Invalid,
     /// Cannot load the kernel from the uncompressed ELF data.
+    #[cfg(unix)]
     ImageBz2LoadKernel(linux_loader::loader::Error),
     /// Cannot open the file containing the kernel code.
     ImageBz2OpenKernel(io::Error),
@@ -161,6 +169,7 @@ pub enum StartMicrovmError {
     /// Cannot find compressed kernel in file.
     ImageGzInvalid,
     /// Cannot load the kernel from the uncompressed ELF data.
+    #[cfg(unix)]
     ImageGzLoadKernel(linux_loader::loader::Error),
     /// Cannot open the file containing the kernel code.
     ImageGzOpenKernel(io::Error),
@@ -169,6 +178,7 @@ pub enum StartMicrovmError {
     /// Cannot find compressed kernel in file.
     ImageZstdInvalid,
     /// Cannot load the kernel from the uncompressed ELF data.
+    #[cfg(unix)]
     ImageZstdLoadKernel(linux_loader::loader::Error),
     /// Cannot open the file containing the kernel code.
     ImageZstdOpenKernel(io::Error),
@@ -274,6 +284,7 @@ impl Display for StartMicrovmError {
             ElfOpenKernel(ref err) => {
                 write!(f, "Cannot open the file containing the kernel code: {err}")
             }
+            #[cfg(unix)]
             ElfLoadKernel(ref err) => {
                 write!(f, "Cannot load the kernel into the VM: {err}")
             }
@@ -298,6 +309,7 @@ impl Display for StartMicrovmError {
             ImageBz2Invalid => {
                 write!(f, "Cannot find compressed kernel in file.")
             }
+            #[cfg(unix)]
             ImageBz2LoadKernel(ref err) => {
                 write!(
                     f,
@@ -313,6 +325,7 @@ impl Display for StartMicrovmError {
             ImageGzInvalid => {
                 write!(f, "Cannot find compressed kernel in file.")
             }
+            #[cfg(unix)]
             ImageGzLoadKernel(ref err) => {
                 write!(
                     f,
@@ -328,6 +341,7 @@ impl Display for StartMicrovmError {
             ImageZstdInvalid => {
                 write!(f, "Cannot find compressed kernel in file.")
             }
+            #[cfg(unix)]
             ImageZstdLoadKernel(ref err) => {
                 write!(
                     f,
@@ -561,7 +575,11 @@ fn choose_payload(vm_resources: &VmResources) -> Result<Payload, StartMicrovmErr
         #[cfg(feature = "tee")]
         return Ok(Payload::Tee);
 
-        #[cfg(all(target_os = "linux", target_arch = "x86_64", not(feature = "tee")))]
+        #[cfg(all(
+            any(target_os = "linux", target_os = "windows"),
+            target_arch = "x86_64",
+            not(feature = "tee")
+        ))]
         return Ok(Payload::KernelMmap);
 
         #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
@@ -844,7 +862,7 @@ pub fn build_microvm(
         Arc::new(VcpuList::new(cpu_count as u64))
     };
 
-    let vcpus;
+    let mut vcpus;
     let intc: IrqChip;
     // For x86_64 we need to create the interrupt controller before calling `KVM_CREATE_VCPUS`
     // while on aarch64 we need to do it the other way around.
@@ -1128,6 +1146,7 @@ pub fn build_microvm(
     #[cfg(feature = "blk")]
     attach_block_devices(&mut vmm, &vm_resources.block, intc.clone())?;
 
+    #[cfg(not(target_os = "windows"))]
     if let Some(vsock) = vm_resources.vsock.get() {
         attach_unixsock_vsock_device(&mut vmm, vsock, event_manager, intc.clone())?;
         let tsi_flags = vm_resources.vsock.tsi_flags();
@@ -1211,6 +1230,7 @@ pub fn build_microvm(
     // but we don't want to change the event_manager interface
     #[allow(clippy::arc_with_non_send_sync)]
     let vmm = Arc::new(Mutex::new(vmm));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     event_manager
         .add_subscriber(vmm.clone())
         .map_err(StartMicrovmError::RegisterEvent)?;
@@ -1228,7 +1248,7 @@ fn load_external_kernel(
 > {
     #[allow(unused_mut)]
     let mut pvh = false;
-    let entry_addr = match external_kernel.format {
+    let entry_addr: GuestAddress = match external_kernel.format {
         // Raw images are treated as bundled kernels on x86_64
         #[cfg(target_arch = "x86_64")]
         KernelFormat::Raw => unreachable!(),
@@ -1239,7 +1259,7 @@ fn load_external_kernel(
             guest_mem.write(&data, GuestAddress(0x8000_0000)).unwrap();
             GuestAddress(0x8000_0000)
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", unix))]
         KernelFormat::Elf => {
             let mut file = File::options()
                 .read(true)
@@ -1278,7 +1298,7 @@ fn load_external_kernel(
                 return Err(StartMicrovmError::PeGzInvalid);
             }
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", unix))]
         KernelFormat::ImageBz2 => {
             let data: Vec<u8> = std::fs::read(external_kernel.path.clone())
                 .map_err(StartMicrovmError::ImageBz2OpenKernel)?;
@@ -1304,7 +1324,7 @@ fn load_external_kernel(
                 return Err(StartMicrovmError::ImageBz2Invalid);
             }
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", unix))]
         KernelFormat::ImageGz => {
             let data: Vec<u8> = std::fs::read(external_kernel.path.clone())
                 .map_err(StartMicrovmError::ImageGzOpenKernel)?;
@@ -1330,7 +1350,7 @@ fn load_external_kernel(
                 return Err(StartMicrovmError::ImageGzInvalid);
             }
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(target_arch = "x86_64", unix))]
         KernelFormat::ImageZstd => {
             let data: Vec<u8> = std::fs::read(external_kernel.path.clone())
                 .map_err(StartMicrovmError::ImageZstdOpenKernel)?;
@@ -1511,9 +1531,26 @@ fn load_payload(
             } else {
                 // SAFETY: kernel_host_addr points to valid kernel data of size kernel_size.
                 // The memory region is managed by the kernel bundle and remains valid.
+                #[cfg(unix)]
                 unsafe {
                     MmapRegion::build_raw(kernel_host_addr as *mut u8, kernel_size, 0, 0)
                         .map_err(StartMicrovmError::InvalidKernelBundle)?
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    let region = MmapRegion::new(kernel_size)
+                        .map_err(StartMicrovmError::InvalidKernelBundle)?;
+                    let kernel_data = unsafe {
+                        std::slice::from_raw_parts(kernel_host_addr as *const u8, kernel_size)
+                    };
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            kernel_data.as_ptr(),
+                            region.as_ptr(),
+                            kernel_size,
+                        );
+                    }
+                    region
                 }
             };
 
@@ -2083,7 +2120,7 @@ fn create_vcpus_x86_64(
 ) -> super::Result<Vec<Vcpu>> {
     let mut vcpus = Vec::with_capacity(vcpu_config.vcpu_count as usize);
     for cpu_index in 0..vcpu_config.vcpu_count {
-        let mut vcpu = vm.create_vcpu(cpu_index).map_err(Error::Vcpu)?;
+        let mut vcpu = vm.create_vcpu(cpu_index.into()).map_err(Error::Vcpu)?;
         vcpu.configure(vcpu_config).map_err(Error::Vcpu)?;
         vcpu.set_io_bus(io_bus.clone());
         vcpus.push(vcpu);
@@ -2206,8 +2243,12 @@ fn attach_mmio_device(
     let (_mmio_base, _irq) =
         vmm.mmio_device_manager
             .register_mmio_device(mmio_device, type_id, id)?;
+    #[cfg(target_os = "windows")]
+    let (_mmio_base, _irq) =
+        vmm.mmio_device_manager
+            .register_mmio_device(mmio_device, type_id, id)?;
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
     vmm.mmio_device_manager
         .add_device_to_cmdline(_cmdline, _mmio_base, _irq)?;
 
@@ -2367,35 +2408,9 @@ fn is_valid_handle(h: *mut core::ffi::c_void) -> bool {
 #[cfg(target_os = "windows")]
 fn autoconfigure_console_ports(
     vmm: &mut Vmm,
-    vm_resources: &VmResources,
+    _vm_resources: &VmResources,
     cfg: Option<&DefaultVirtioConsoleConfig>,
-    creating_implicit_console: bool,
 ) -> std::result::Result<Vec<PortDescription>, StartMicrovmError> {
-    use self::StartMicrovmError::*;
-
-    let mut console_output_path: Option<PathBuf> = None;
-    if let Some(path) = vm_resources.console_output.clone() {
-        if !vm_resources.disable_implicit_console && creating_implicit_console {
-            console_output_path = Some(path)
-        }
-    }
-
-    if let Some(console_output_path) = console_output_path {
-        let file = File::create(console_output_path).map_err(OpenConsoleFile)?;
-        // Manually emulate our Legacy behavior: In the case of output_path we have always used the
-        // stdin to determine the console size
-        let stdin_h = unsafe { BorrowedHandle::borrow_raw(GetStdHandle(STD_INPUT_HANDLE)) };
-        let term_h = if stdin_h.is_terminal() {
-            port_io::term_handle(stdin_h.as_raw_handle()).unwrap()
-        } else {
-            port_io::term_fixed_size(0, 0)
-        };
-        Ok(vec![PortDescription::console(
-            Some(port_io::input_empty().unwrap()),
-            Some(port_io::output_file(file).unwrap()),
-            term_h,
-        )])
-    } else {
         let (input_h, output_h, err_h) = match cfg {
             Some(c) => (
                 c.input_handle.as_raw_handle(),
@@ -2471,7 +2486,6 @@ fn autoconfigure_console_ports(
         }
 
         Ok(ports)
-    }
 }
 
 #[cfg(unix)]
@@ -2672,6 +2686,7 @@ fn attach_net_devices(
     Ok(())
 }
 
+#[cfg(not(target_os = "windows"))]
 fn attach_unixsock_vsock_device(
     vmm: &mut Vmm,
     unix_vsock: &Arc<Mutex<Vsock>>,

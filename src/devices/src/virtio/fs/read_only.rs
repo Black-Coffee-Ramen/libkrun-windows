@@ -161,7 +161,7 @@ impl FileSystem for PassthroughFsRo {
         let st_rdonly = libc::ST_RDONLY;
         #[cfg(target_os = "windows")]
         let st_rdonly = fs_utils::ST_RDONLY;
-        st.f_flag |= st_rdonly;
+        st.f_flag |= st_rdonly as u64;
         Ok(st)
     }
 

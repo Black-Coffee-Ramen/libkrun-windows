@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use libc::S_IFREG;
+use super::super::bindings::LINUX_S_IFREG;
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::FILE_NON_DIRECTORY_FILE;
 use windows_sys::Wdk::Storage::FileSystem::{
@@ -384,11 +384,11 @@ fn metadata_to_stat64(meta: &fs::Metadata, ino: u64, path: &Path, n_link: u32) -
         }
     }
     let (base_mode, nlink) = if is_symlink {
-        (S_IFLNK | 0o777, 1)
+        (super::super::bindings::LINUX_S_IFLNK | 0o777, 1u32)
     } else if is_directory {
-        (libc::S_IFDIR | 0o755, 2u32)
+        (super::super::bindings::LINUX_S_IFDIR | 0o755, 2u32)
     } else {
-        (libc::S_IFREG | 0o644, n_link)
+        (super::super::bindings::LINUX_S_IFREG | 0o644, n_link)
     };
 
     let size = meta.len() as i64;
@@ -407,11 +407,11 @@ fn metadata_to_stat64(meta: &fs::Metadata, ino: u64, path: &Path, n_link: u32) -
         st_rdev: 0,
         st_size: size,
         st_atime: filetime_to_unix_secs(access),
-        st_atime_nsec: filetime_to_unix_nsec(access),
+        st_atime_nsec: filetime_to_unix_nsec(access) as i64,
         st_mtime: filetime_to_unix_secs(write),
-        st_mtime_nsec: filetime_to_unix_nsec(write),
+        st_mtime_nsec: filetime_to_unix_nsec(write) as i64,
         st_ctime: filetime_to_unix_secs(creation),
-        st_ctime_nsec: filetime_to_unix_nsec(creation),
+        st_ctime_nsec: filetime_to_unix_nsec(creation) as i64,
         st_blksize: 4096,
         st_blocks: (size + 511) / 512,
     };
@@ -424,8 +424,8 @@ fn metadata_to_stat64(meta: &fs::Metadata, ino: u64, path: &Path, n_link: u32) -
             st.st_gid = gid;
         }
         if let Some(mode) = mode {
-            if mode & libc::S_IFMT as u32 == 0 {
-                st.st_mode = (st.st_mode & libc::S_IFMT as u32) | mode;
+            if mode & super::super::bindings::LINUX_S_IFMT == 0 {
+                st.st_mode = (st.st_mode & super::super::bindings::LINUX_S_IFMT) | mode;
             } else {
                 st.st_mode = mode;
             }
@@ -1143,7 +1143,7 @@ impl PassthroughFs {
         let st = metadata_to_stat64(&meta, inode, &child_path, file_info.n_number_of_links);
 
         let mut attr_flags = 0u32;
-        if st.st_mode & libc::S_IFMT as u32 == libc::S_IFDIR as u32
+        if st.st_mode & super::super::bindings::LINUX_S_IFMT == super::super::bindings::LINUX_S_IFDIR
             && self.announce_submounts.load(Ordering::Relaxed)
         {
             // Different volume ⟹ submount
@@ -1582,7 +1582,7 @@ impl FileSystem for PassthroughFs {
     ) -> io::Result<Entry> {
         // Colon is used to define a stream name in the ADS, so we need to prevent it from being used in the filename
         if name.to_bytes().contains(&b':') {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EINVAL)));
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_EINVAL)));
         }
 
         let parent_data = self.inode_data(parent)?;
@@ -1847,7 +1847,7 @@ impl FileSystem for PassthroughFs {
             let atime = if valid.contains(SetattrValid::ATIME_NOW) {
                 Some(now_ft)
             } else if valid.contains(SetattrValid::ATIME) {
-                Some(unix_to_filetime(attr.st_atime, attr.st_atime_nsec))
+                Some(unix_to_filetime(attr.st_atime, attr.st_atime_nsec as u32))
             } else {
                 None
             };
@@ -1855,7 +1855,7 @@ impl FileSystem for PassthroughFs {
             let mtime = if valid.contains(SetattrValid::MTIME_NOW) {
                 Some(now_ft)
             } else if valid.contains(SetattrValid::MTIME) {
-                Some(unix_to_filetime(attr.st_mtime, attr.st_mtime_nsec))
+                Some(unix_to_filetime(attr.st_mtime, attr.st_mtime_nsec as u32))
             } else {
                 None
             };
@@ -1913,7 +1913,7 @@ impl FileSystem for PassthroughFs {
     ) -> io::Result<Entry> {
         // Colon is used to define a stream name in the ADS, so we need to prevent it from being used in the filename
         if name.to_bytes().contains(&b':') {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EINVAL)));
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_EINVAL)));
         }
 
         let parent_path = self.inode_path(parent)?;
@@ -1952,7 +1952,7 @@ impl FileSystem for PassthroughFs {
     ) -> io::Result<Entry> {
         // Colon is used to define a stream name in the ADS, so we need to prevent it from being used in the filename
         if name.to_bytes().contains(&b':') {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EINVAL)));
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_EINVAL)));
         }
 
         let parent_data = self.inode_data(parent)?;
@@ -2138,7 +2138,7 @@ impl FileSystem for PassthroughFs {
     ) -> io::Result<(Entry, Option<Handle>, OpenOptions)> {
         // Colon is used to define a stream name in the ADS, so we need to prevent it from being used in the filename
         if name.to_bytes().contains(&b':') {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EINVAL)));
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_EINVAL)));
         }
 
         let parent_path = self.inode_path(parent)?;
@@ -2161,7 +2161,7 @@ impl FileSystem for PassthroughFs {
             "{}:{}:0{:o}",
             ctx.uid,
             ctx.gid,
-            S_IFREG as u32 | (mode & !(umask & 0o777))
+            crate::virtio::bindings::LINUX_S_IFREG as u32 | (mode & !(umask & 0o777))
         );
         if let Err(e) = write_ads_by_handle(h, OVERRIDE_STAT_STREAM, stat_str.as_bytes()) {
             unsafe { CloseHandle(h) };
@@ -2324,7 +2324,7 @@ impl FileSystem for PassthroughFs {
             && (st.st_gid != ctx.gid || st.st_mode & 0o040 == 0)
             && st.st_mode & 0o004 == 0
         {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EACCES)));
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_EACCES)));
         }
 
         if (mode & W_OK) != 0
@@ -2333,7 +2333,7 @@ impl FileSystem for PassthroughFs {
             && (st.st_gid != ctx.gid || st.st_mode & 0o020 == 0)
             && st.st_mode & 0o002 == 0
         {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EACCES)));
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_EACCES)));
         }
 
         if (mode & X_OK) != 0
@@ -2342,7 +2342,7 @@ impl FileSystem for PassthroughFs {
             && (st.st_gid != ctx.gid || st.st_mode & 0o010 == 0)
             && st.st_mode & 0o001 == 0
         {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EACCES)));
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_EACCES)));
         }
 
         Ok(())
@@ -2364,17 +2364,17 @@ impl FileSystem for PassthroughFs {
         // If the guest could directly modify this xattr, it could bypass security boundaries or corrupt the emulation.
         let attr_name = name.to_bytes();
         if attr_name == b"user.containers.override_stat" || attr_name == b"security.capability" {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EACCES)));
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_EACCES)));
         }
 
         let path = self.inode_path(inode)?;
         let stream = ads_xattr_path(&path, name);
 
         if flags & XATTR_CREATE != 0 && stream.exists() {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EEXIST)));
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_EEXIST)));
         }
         if flags & XATTR_REPLACE != 0 && !stream.exists() {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::ENODATA)));
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(super::super::bindings::LINUX_ENODATA)));
         }
 
         fs::write(&stream, value).map_err(win_err_to_linux)
@@ -2395,7 +2395,7 @@ impl FileSystem for PassthroughFs {
         // The guest should only see these values through standard stat calls, not raw getxattr queries
         let attr_name = name.to_bytes();
         if attr_name == b"user.containers.override_stat" || attr_name == b"security.capability" {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EACCES)));
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_EACCES)));
         }
 
         let path = self.inode_path(inode)?;
@@ -2408,7 +2408,7 @@ impl FileSystem for PassthroughFs {
                 // returns ERROR_FILE_NOT_FOUND (2) or ERROR_PATH_NOT_FOUND (3).
                 // This is normally mapped to ENOENT, but we map it to ENODATA instead to match Linux behavior.
                 // If we return ENOENT, the guest will think the file does not exist, which is not what we want.
-                io::Error::from_raw_os_error(linux_errno_raw(libc::ENODATA))
+                io::Error::from_raw_os_error(linux_errno_raw(super::super::bindings::LINUX_ENODATA))
             } else {
                 win_err_to_linux(e)
             }
@@ -2417,7 +2417,7 @@ impl FileSystem for PassthroughFs {
         if size == 0 {
             Ok(GetxattrReply::Count(data.len() as u32))
         } else if size < data.len() as u32 {
-            Err(io::Error::from_raw_os_error(linux_errno_raw(libc::ERANGE)))
+            Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_ERANGE)))
         } else {
             Ok(GetxattrReply::Value(data))
         }
@@ -2443,7 +2443,7 @@ impl FileSystem for PassthroughFs {
         if size == 0 {
             Ok(ListxattrReply::Count(buf.len() as u32))
         } else if size < buf.len() as u32 {
-            Err(io::Error::from_raw_os_error(linux_errno_raw(libc::ERANGE)))
+            Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_ERANGE)))
         } else {
             Ok(ListxattrReply::Names(buf))
         }
@@ -2456,7 +2456,7 @@ impl FileSystem for PassthroughFs {
 
         let attr_name = name.to_bytes();
         if attr_name == b"user.containers.override_stat" || attr_name == b"security.capability" {
-            return Err(io::Error::from_raw_os_error(linux_errno_raw(libc::EACCES)));
+            return Err(io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_EACCES)));
         }
 
         let path = self.inode_path(inode)?;
@@ -2469,7 +2469,7 @@ impl FileSystem for PassthroughFs {
             // This is normally mapped to ENOENT, but we map it to ENODATA instead to match Linux behavior.
             // If we return ENOENT, the guest will think the file does not exist, which is not what we want.
             if code == 2 || code == 3 {
-                io::Error::from_raw_os_error(linux_errno_raw(libc::ENODATA))
+                io::Error::from_raw_os_error(linux_errno_raw(super::super::bindings::LINUX_ENODATA))
             } else {
                 win_err_to_linux(e)
             }
@@ -2497,7 +2497,7 @@ impl FileSystem for PassthroughFs {
         // EFBIG - offset+size exceeds the maximum file size.
         let target = offset
             .checked_add(length)
-            .ok_or_else(|| io::Error::from_raw_os_error(linux_errno_raw(libc::EFBIG)))?;
+            .ok_or_else(|| io::Error::from_raw_os_error(linux_errno_raw(crate::virtio::linux_errno::LINUX_EFBIG)))?;
         let current = file.metadata().map_err(win_err_to_linux)?.len();
         if target > current {
             file.set_len(target).map_err(win_err_to_linux)?;
@@ -2565,11 +2565,11 @@ impl FileSystem for PassthroughFs {
 
         if foffset % granularity != 0 {
             error!("foffset {foffset} is not aligned to {granularity}");
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            return Err(io::Error::from_raw_os_error(crate::virtio::linux_errno::LINUX_EINVAL));
         }
 
         if (moffset + len) > shm_size {
-            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            return Err(io::Error::from_raw_os_error(crate::virtio::linux_errno::LINUX_EINVAL));
         }
 
         let is_write = (flags & (fuse::SetupmappingFlags::WRITE.bits() as u64)) != 0;
@@ -2652,4 +2652,10 @@ impl FileSystem for PassthroughFs {
 
         Ok(())
     }
+}
+
+#[derive(Clone)]
+pub enum PermissionSemantics {
+    LinuxSimplified,
+    LinuxComplete,
 }

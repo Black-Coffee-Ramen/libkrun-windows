@@ -7,8 +7,9 @@ use super::super::gdt::SegmentDescriptor;
 use super::super::layout::{
     AP_TRAMPOLINE_START, BOOT_STACK_POINTER, RESET_VECTOR_SEV_AP, ZERO_PAGE_START,
 };
+pub use super::super::regs::Error;
 use super::super::regs::{
-    EFER_LMA, EFER_LME, Error, X86_CR0_PE, compute_page_tables, compute_segments,
+    EFER_LMA, EFER_LME, X86_CR0_PE, compute_page_tables, compute_segments,
 };
 use windows_sys::Win32::System::Hypervisor::*;
 

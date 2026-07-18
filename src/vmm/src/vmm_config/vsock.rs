@@ -4,24 +4,55 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
+#[cfg(not(target_os = "windows"))]
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(target_os = "windows"))]
 use devices::virtio::{TsiFlags, Vsock, VsockError};
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TsiFlags;
 
+#[cfg(target_os = "windows")]
+impl TsiFlags {
+    pub const HIJACK_INET: Self = Self;
+    pub const HIJACK_UNIX: Self = Self;
+
+    pub fn empty() -> Self {
+        Self
+    }
+
+    pub fn from_bits(_bits: u32) -> Option<Self> {
+        Some(Self)
+    }
+
+    pub fn contains(self, _other: Self) -> bool {
+        false
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
 type MutexVsock = Arc<Mutex<Vsock>>;
 
 /// Errors associated with `NetworkInterfaceConfig`.
 #[derive(Debug)]
 pub enum VsockConfigError {
     /// Failed to create the vsock device.
+    #[cfg(not(target_os = "windows"))]
     CreateVsockDevice(VsockError),
+    /// Vsock is not currently available on Windows.
+    #[cfg(target_os = "windows")]
+    Unsupported,
 }
 
 impl fmt::Display for VsockConfigError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         use self::VsockConfigError::*;
         match *self {
+            #[cfg(not(target_os = "windows"))]
             CreateVsockDevice(ref e) => write!(f, "Cannot create vsock device: {e:?}"),
+            #[cfg(target_os = "windows")]
+            Unsupported => write!(f, "Vsock is not supported on Windows"),
         }
     }
 }
@@ -44,6 +75,7 @@ pub struct VsockDeviceConfig {
     pub tsi_flags: TsiFlags,
 }
 
+#[cfg(not(target_os = "windows"))]
 struct VsockWrapper {
     vsock: MutexVsock,
 }
@@ -51,6 +83,7 @@ struct VsockWrapper {
 /// A builder of Vsock from 'VsockDeviceConfig'.
 #[derive(Default)]
 pub struct VsockBuilder {
+    #[cfg(not(target_os = "windows"))]
     inner: Option<VsockWrapper>,
     tsi_flags: TsiFlags,
 }
@@ -59,13 +92,18 @@ impl VsockBuilder {
     /// Creates an empty Vsock.
     pub fn new() -> Self {
         Self {
+            #[cfg(not(target_os = "windows"))]
             inner: None,
+            #[cfg(not(target_os = "windows"))]
+            tsi_flags: TsiFlags::empty(),
+            #[cfg(target_os = "windows")]
             tsi_flags: TsiFlags::empty(),
         }
     }
 
     /// Inserts a Vsock in the store.
     /// If an entry already exists, it will overwrite it.
+    #[cfg(not(target_os = "windows"))]
     pub fn insert(&mut self, cfg: VsockDeviceConfig) -> Result<()> {
         self.tsi_flags = cfg.tsi_flags;
         self.inner = Some(VsockWrapper {
@@ -74,9 +112,20 @@ impl VsockBuilder {
         Ok(())
     }
 
+    #[cfg(target_os = "windows")]
+    pub fn insert(&mut self, _cfg: VsockDeviceConfig) -> Result<()> {
+        Err(VsockConfigError::Unsupported)
+    }
+
     /// Provides a reference to the Vsock if present.
+    #[cfg(not(target_os = "windows"))]
     pub fn get(&self) -> Option<&MutexVsock> {
         self.inner.as_ref().map(|pair| &pair.vsock)
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn get(&self) -> Option<&()> {
+        None
     }
 
     pub fn tsi_flags(&self) -> TsiFlags {
@@ -84,6 +133,7 @@ impl VsockBuilder {
     }
 
     /// Creates a Vsock device from a VsockDeviceConfig.
+    #[cfg(not(target_os = "windows"))]
     pub fn create_vsock(cfg: VsockDeviceConfig) -> Result<Vsock> {
         Vsock::new(
             u64::from(cfg.guest_cid),

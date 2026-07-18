@@ -34,3 +34,11 @@ impl SendHandle {
         self.0
     }
 }
+
+
+impl AsRawFd for std::fs::File {
+    fn as_raw_fd(&self) -> RawFd {
+        use std::os::windows::io::AsRawHandle;
+        self.as_raw_handle() as RawFd
+    }
+}

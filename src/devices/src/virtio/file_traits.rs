@@ -4,13 +4,29 @@
 
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 
 #[cfg(feature = "blk")]
 use imago::io_buffers::{IoVector, IoVectorMut};
 use vm_memory::VolatileSlice;
 
+#[cfg(unix)]
 use libc::{c_int, c_void, read, readv, size_t, write, writev};
+#[cfg(windows)]
+use libc::{c_int, c_void, read, size_t, write};
+
+#[cfg(windows)]
+unsafe fn readv(_fd: libc::c_int, _iov: *const crate::virtio::bindings::iovec, _iovcnt: libc::c_int) -> libc::ssize_t {
+    -1
+}
+
+#[cfg(windows)]
+unsafe fn writev(_fd: libc::c_int, _iov: *const crate::virtio::bindings::iovec, _iovcnt: libc::c_int) -> libc::ssize_t {
+    -1
+}
 
 use super::bindings::{off64_t, pread64, preadv64, pwrite64, pwritev64};
 #[cfg(feature = "blk")]
@@ -220,6 +236,24 @@ impl<T: FileReadWriteAtVolatile + ?Sized> FileReadWriteAtVolatile for &T {
     }
 }
 
+pub trait AsRawFdCompat {
+    fn as_raw_fd(&self) -> libc::c_int;
+}
+
+#[cfg(unix)]
+impl<T: AsRawFd> AsRawFdCompat for T {
+    fn as_raw_fd(&self) -> libc::c_int {
+        self.as_raw_fd()
+    }
+}
+
+#[cfg(windows)]
+impl<T: AsRawHandle> AsRawFdCompat for T {
+    fn as_raw_fd(&self) -> libc::c_int {
+        self.as_raw_handle() as libc::c_int
+    }
+}
+
 macro_rules! volatile_impl {
     ($ty:ty) => {
         impl FileReadWriteVolatile for $ty {
@@ -230,7 +264,7 @@ macro_rules! volatile_impl {
                     read(
                         self.as_raw_fd(),
                         slice.ptr_guard_mut().as_ptr() as *mut c_void,
-                        slice.len(),
+                        slice.len() as _,
                     )
                 };
                 if ret >= 0 {
@@ -241,9 +275,9 @@ macro_rules! volatile_impl {
             }
 
             fn read_vectored_volatile(&mut self, bufs: &[VolatileSlice]) -> Result<usize> {
-                let iovecs: Vec<libc::iovec> = bufs
+                let iovecs: Vec<crate::virtio::bindings::iovec> = bufs
                     .iter()
-                    .map(|s| libc::iovec {
+                    .map(|s| crate::virtio::bindings::iovec {
                         iov_base: s.ptr_guard_mut().as_ptr() as *mut c_void,
                         iov_len: s.len() as size_t,
                     })
@@ -270,7 +304,7 @@ macro_rules! volatile_impl {
                     write(
                         self.as_raw_fd(),
                         slice.ptr_guard().as_ptr() as *const c_void,
-                        slice.len(),
+                        slice.len() as _,
                     )
                 };
                 if ret >= 0 {
@@ -281,9 +315,9 @@ macro_rules! volatile_impl {
             }
 
             fn write_vectored_volatile(&mut self, bufs: &[VolatileSlice]) -> Result<usize> {
-                let iovecs: Vec<libc::iovec> = bufs
+                let iovecs: Vec<crate::virtio::bindings::iovec> = bufs
                     .iter()
-                    .map(|s| libc::iovec {
+                    .map(|s| crate::virtio::bindings::iovec {
                         iov_base: s.ptr_guard_mut().as_ptr() as *mut c_void,
                         iov_len: s.len() as size_t,
                     })
@@ -312,7 +346,7 @@ macro_rules! volatile_impl {
                     pread64(
                         self.as_raw_fd(),
                         slice.ptr_guard_mut().as_ptr() as *mut c_void,
-                        slice.len(),
+                        slice.len() as _,
                         offset as off64_t,
                     )
                 };
@@ -329,9 +363,9 @@ macro_rules! volatile_impl {
                 bufs: &[VolatileSlice],
                 offset: u64,
             ) -> Result<usize> {
-                let iovecs: Vec<libc::iovec> = bufs
+                let iovecs: Vec<crate::virtio::bindings::iovec> = bufs
                     .iter()
-                    .map(|s| libc::iovec {
+                    .map(|s| crate::virtio::bindings::iovec {
                         iov_base: s.ptr_guard_mut().as_ptr() as *mut c_void,
                         iov_len: s.len() as size_t,
                     })
@@ -365,7 +399,7 @@ macro_rules! volatile_impl {
                     pwrite64(
                         self.as_raw_fd(),
                         slice.ptr_guard().as_ptr() as *const c_void,
-                        slice.len(),
+                        slice.len() as _,
                         offset as off64_t,
                     )
                 };
@@ -382,9 +416,9 @@ macro_rules! volatile_impl {
                 bufs: &[VolatileSlice],
                 offset: u64,
             ) -> Result<usize> {
-                let iovecs: Vec<libc::iovec> = bufs
+                let iovecs: Vec<crate::virtio::bindings::iovec> = bufs
                     .iter()
-                    .map(|s| libc::iovec {
+                    .map(|s| crate::virtio::bindings::iovec {
                         iov_base: s.ptr_guard_mut().as_ptr() as *mut c_void,
                         iov_len: s.len() as size_t,
                     })

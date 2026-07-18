@@ -17,7 +17,7 @@ members = [
     "src/vmm",
     "src/aws_nitro",
     "src/rutabaga_gfx",
-    "src/whp",
+    "src/whp", "test-whp", "krun-bin",
 ]
 exclude = ["examples/gtk_display"]
 resolver = "2"

@@ -34,26 +34,71 @@ pub const LINUX_FALLOC_FL_KEEP_SIZE: libc::c_int = 1;
 pub const LINUX_FALLOC_FL_PUNCH_HOLE: libc::c_int = 2;
 
 #[cfg(target_os = "macos")]
-pub type stat64 = libc::stat;
+pub use libc::stat as stat64;
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct stat64 {
+    pub st_dev: u64,
+    pub st_ino: u64,
+    pub st_mode: u32,
+    pub st_nlink: u32,
+    pub st_uid: u32,
+    pub st_gid: u32,
+    pub st_rdev: u64,
+    pub st_size: i64,
+    pub st_atime: i64,
+    pub st_mtime: i64,
+    pub st_ctime: i64,
+    pub st_blksize: i32,
+    pub st_blocks: i64,
+    pub st_atime_nsec: i64,
+    pub st_mtime_nsec: i64,
+    pub st_ctime_nsec: i64,
+}
 #[cfg(target_os = "linux")]
 pub use libc::stat64;
 
 #[cfg(target_os = "macos")]
-pub type off64_t = libc::off_t;
+pub use libc::off_t as off64_t;
+#[cfg(target_os = "windows")]
+pub type off64_t = i64;
 #[cfg(target_os = "linux")]
 pub use libc::off64_t;
 
 #[cfg(target_os = "macos")]
-pub type statvfs64 = libc::statvfs;
+pub use libc::statvfs as statvfs64;
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct statvfs64 {
+    pub f_bsize: u64,
+    pub f_frsize: u64,
+    pub f_blocks: u64,
+    pub f_bfree: u64,
+    pub f_bavail: u64,
+    pub f_files: u64,
+    pub f_ffree: u64,
+    pub f_favail: u64,
+    pub f_fsid: u64,
+    pub f_flag: u64,
+    pub f_namemax: u64,
+}
 #[cfg(target_os = "linux")]
+#[cfg(not(target_os = "windows"))]
 pub use libc::statvfs64;
 
 #[cfg(target_os = "macos")]
-pub type ino64_t = libc::ino_t;
+pub use libc::ino_t as ino64_t;
+#[cfg(target_os = "windows")]
+pub type ino64_t = u64;
 #[cfg(target_os = "linux")]
 pub use libc::ino64_t;
 
 #[cfg(target_os = "linux")]
+#[cfg(not(target_os = "windows"))]
 pub unsafe fn pread64(
     fd: libc::c_int,
     buf: *mut libc::c_void,
@@ -71,11 +116,21 @@ pub unsafe fn pread64(
 ) -> libc::ssize_t {
     unsafe { libc::pread(fd, buf, count, offset) }
 }
+#[cfg(target_os = "windows")]
+pub unsafe fn pread64(
+    _fd: libc::c_int,
+    _buf: *mut libc::c_void,
+    _count: libc::size_t,
+    _offset: off64_t,
+) -> libc::ssize_t {
+    -1
+}
 
 #[cfg(target_os = "linux")]
+#[cfg(not(target_os = "windows"))]
 pub unsafe fn preadv64(
     fd: libc::c_int,
-    iov: *const libc::iovec,
+    iov: *const iovec,
     iovcnt: libc::c_int,
     offset: off64_t,
 ) -> libc::ssize_t {
@@ -84,11 +139,20 @@ pub unsafe fn preadv64(
 #[cfg(target_os = "macos")]
 pub unsafe fn preadv64(
     fd: libc::c_int,
-    iov: *const libc::iovec,
+    iov: *const iovec,
     iovcnt: libc::c_int,
     offset: off64_t,
 ) -> libc::ssize_t {
     unsafe { libc::preadv(fd, iov, iovcnt, offset) }
+}
+#[cfg(target_os = "windows")]
+pub unsafe fn preadv64(
+    _fd: libc::c_int,
+    _iov: *const iovec,
+    _iovcnt: libc::c_int,
+    _offset: off64_t,
+) -> libc::ssize_t {
+    -1
 }
 
 #[cfg(target_os = "linux")]
@@ -109,11 +173,20 @@ pub unsafe fn pwrite64(
 ) -> libc::ssize_t {
     unsafe { libc::pwrite(fd, buf, count, offset) }
 }
+#[cfg(target_os = "windows")]
+pub unsafe fn pwrite64(
+    _fd: libc::c_int,
+    _buf: *const libc::c_void,
+    _count: libc::size_t,
+    _offset: off64_t,
+) -> libc::ssize_t {
+    -1
+}
 
 #[cfg(target_os = "linux")]
 pub unsafe fn pwritev64(
     fd: libc::c_int,
-    iov: *const libc::iovec,
+    iov: *const iovec,
     iovcnt: libc::c_int,
     offset: off64_t,
 ) -> libc::ssize_t {
@@ -122,11 +195,20 @@ pub unsafe fn pwritev64(
 #[cfg(target_os = "macos")]
 pub unsafe fn pwritev64(
     fd: libc::c_int,
-    iov: *const libc::iovec,
+    iov: *const iovec,
     iovcnt: libc::c_int,
     offset: off64_t,
 ) -> libc::ssize_t {
     unsafe { libc::pwritev(fd, iov, iovcnt, offset) }
+}
+#[cfg(target_os = "windows")]
+pub unsafe fn pwritev64(
+    _fd: libc::c_int,
+    _iov: *const iovec,
+    _iovcnt: libc::c_int,
+    _offset: off64_t,
+) -> libc::ssize_t {
+    -1
 }
 
 #[cfg(target_os = "linux")]
@@ -147,6 +229,15 @@ pub unsafe fn fstatat64(
 ) -> libc::c_int {
     unsafe { libc::fstatat(dirfd, pathname, buf, flags) }
 }
+#[cfg(target_os = "windows")]
+pub unsafe fn fstatat64(
+    _dirfd: libc::c_int,
+    _pathname: *const libc::c_char,
+    _buf: *mut stat64,
+    _flags: libc::c_int,
+) -> libc::c_int {
+    -1
+}
 
 #[cfg(target_os = "linux")]
 pub unsafe fn fallocate64(
@@ -157,7 +248,7 @@ pub unsafe fn fallocate64(
 ) -> libc::c_int {
     unsafe { libc::fallocate64(fd, mode, offset, len) }
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub unsafe fn fallocate64(
     _fd: libc::c_int,
     _mode: libc::c_int,
@@ -175,6 +266,10 @@ pub unsafe fn ftruncate64(fd: libc::c_int, length: off64_t) -> libc::c_int {
 pub unsafe fn ftruncate64(fd: libc::c_int, length: off64_t) -> libc::c_int {
     unsafe { libc::ftruncate(fd, length) }
 }
+#[cfg(target_os = "windows")]
+pub unsafe fn ftruncate64(fd: libc::c_int, length: off64_t) -> libc::c_int {
+    -1
+}
 
 #[cfg(target_os = "linux")]
 pub unsafe fn lseek64(fd: libc::c_int, offset: off64_t, whence: libc::c_int) -> off64_t {
@@ -184,10 +279,18 @@ pub unsafe fn lseek64(fd: libc::c_int, offset: off64_t, whence: libc::c_int) -> 
 pub unsafe fn lseek64(fd: libc::c_int, offset: off64_t, whence: libc::c_int) -> off64_t {
     unsafe { libc::lseek(fd, offset, whence) }
 }
+#[cfg(target_os = "windows")]
+pub unsafe fn lseek64(fd: libc::c_int, offset: off64_t, whence: libc::c_int) -> off64_t {
+    -1
+}
 
 #[cfg(target_os = "macos")]
 pub unsafe fn statvfs64(path: *const libc::c_char, buf: *mut statvfs64) -> libc::c_int {
     unsafe { libc::statvfs(path, buf) }
+}
+#[cfg(target_os = "windows")]
+pub unsafe fn statvfs64(path: *const libc::c_char, buf: *mut statvfs64) -> libc::c_int {
+    -1
 }
 
 #[cfg(target_os = "linux")]
@@ -197,6 +300,10 @@ pub unsafe fn fstatvfs64(fd: libc::c_int, buf: *mut statvfs64) -> libc::c_int {
 #[cfg(target_os = "macos")]
 pub unsafe fn fstatvfs64(fd: libc::c_int, buf: *mut statvfs64) -> libc::c_int {
     unsafe { libc::fstatvfs(fd, buf) }
+}
+#[cfg(target_os = "windows")]
+pub unsafe fn fstatvfs64(fd: libc::c_int, buf: *mut statvfs64) -> libc::c_int {
+    -1
 }
 
 #[cfg(target_os = "linux")]
@@ -210,10 +317,48 @@ pub unsafe fn mknodat(
 }
 #[cfg(target_os = "macos")]
 pub unsafe fn mknodat(
+    dirfd: libc::c_int,
+    pathname: *const libc::c_char,
+    mode: libc::mode_t,
+    dev: libc::dev_t,
+) -> libc::c_int {
+    unsafe { libc::mknodat(dirfd, pathname, mode, dev) }
+}
+#[cfg(target_os = "windows")]
+pub unsafe fn mknodat(
     _dirfd: libc::c_int,
     _pathname: *const libc::c_char,
-    _mode: libc::mode_t,
+    _mode: u32,
     _dev: u64,
 ) -> libc::c_int {
     -LINUX_ENOSYS
 }
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+pub struct iovec {
+    pub iov_base: *mut libc::c_void,
+    pub iov_len: libc::size_t,
+}
+
+#[cfg(target_os = "windows")]
+pub type mode_t = u32;
+
+pub const LINUX_ENOTBLK: libc::c_int = 15;
+pub const LINUX_ESOCKTNOSUPPORT: libc::c_int = 94;
+pub const LINUX_EPFNOSUPPORT: libc::c_int = 96;
+
+pub const LINUX_ESHUTDOWN: libc::c_int = 108;
+pub const LINUX_ETOOMANYREFS: libc::c_int = 109;
+pub const LINUX_EHOSTDOWN: libc::c_int = 112;
+pub const LINUX_EUSERS: libc::c_int = 87;
+pub const LINUX_EDQUOT: libc::c_int = 122;
+pub const LINUX_ESTALE: libc::c_int = 116;
+pub const LINUX_EREMOTE: libc::c_int = 66;
+
+pub const LINUX_S_IFMT: u32 = 0o170000;
+pub const LINUX_S_IFDIR: u32 = 0o040000;
+pub const LINUX_S_IFREG: u32 = 0o100000;
+pub const LINUX_S_IFLNK: u32 = 0o120000;
+
+// #[cfg(any(target_os = "macos", target_os = "linux"))]

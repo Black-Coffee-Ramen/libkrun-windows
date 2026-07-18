@@ -31,6 +31,7 @@ use crate::vmm_config::machine_config::{VmConfig, VmConfigError};
 #[cfg(feature = "net")]
 use crate::vmm_config::net::{NetBuilder, NetworkInterfaceConfig, NetworkInterfaceError};
 use crate::vmm_config::vsock::*;
+pub use crate::vmm_config::vsock::TsiFlags;
 use crate::vstate::VcpuConfig;
 #[cfg(feature = "gpu")]
 use devices::virtio::display::DisplayInfo;
@@ -40,9 +41,6 @@ use kbs_types::Tee;
 use krun_display::DisplayBackend;
 
 type Result<E> = std::result::Result<(), E>;
-
-// Re-export TsiFlags from devices crate
-pub use devices::virtio::TsiFlags;
 
 #[cfg(feature = "vhost-user")]
 /// Configuration for a vhost-user device.
@@ -308,8 +306,7 @@ impl VmResources {
     }
 
     pub fn set_kernel_bundle(&mut self, kernel_bundle: KernelBundle) -> Result<KernelBundleError> {
-        // Safe because this call just returns the page size and doesn't have any side effects.
-        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize };
+        let page_size = arch::PAGE_SIZE;
 
         if kernel_bundle.host_addr == 0 || (kernel_bundle.host_addr as usize) & (page_size - 1) != 0
         {

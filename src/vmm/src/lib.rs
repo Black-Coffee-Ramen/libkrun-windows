@@ -59,7 +59,7 @@ use crate::vstate::{Vcpu, VcpuHandle, VcpuResponse, Vm};
 use arch::{ArchMemoryInfo, InitrdConfig};
 #[cfg(target_os = "macos")]
 use crossbeam_channel::Sender;
-#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+#[cfg(all(any(target_arch = "aarch64", target_arch = "riscv64"), not(target_os = "windows")))]
 use devices::fdt;
 use devices::legacy::IrqChip;
 use devices::virtio::VmmExitObserver;
@@ -103,6 +103,7 @@ pub enum Error {
     /// Cannot read from an Event file descriptor.
     EventFd(io::Error),
     /// Polly error wrapper.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     EventManager(event_manager::Error),
     /// I8042 Error.
     #[cfg(target_arch = "x86_64")]
@@ -121,7 +122,7 @@ pub enum Error {
     RegisterMMIODevice(device_manager::mmio::Error),
     /// Write to the serial console failed.
     Serial(io::Error),
-    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    #[cfg(all(any(target_arch = "aarch64", target_arch = "riscv64"), not(target_os = "windows")))]
     /// Cannot generate or write FDT
     SetupFDT(devices::fdt::Error),
     /// Cannot create Timer file descriptor.
@@ -139,8 +140,10 @@ pub enum Error {
     /// Vm error.
     Vm(vstate::Error),
     /// Error thrown by observer object on Vmm initialization.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     VmmObserverInit(utils::errno::Error),
     /// Error thrown by observer object on Vmm teardown.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     VmmObserverTeardown(utils::errno::Error),
 }
 
@@ -153,6 +156,7 @@ impl Display for Error {
             #[cfg(target_arch = "x86_64")]
             CreateLegacyDevice(e) => write!(f, "Error creating legacy device: {e:?}"),
             EventFd(e) => write!(f, "Event fd error: {e}"),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             EventManager(e) => write!(f, "Event manager error: {e:?}"),
             #[cfg(target_arch = "x86_64")]
             I8042Error(e) => write!(f, "I8042 error: {e}"),
@@ -163,7 +167,7 @@ impl Display for Error {
             LoadCommandline(e) => write!(f, "Cannot load command line: {e}"),
             RegisterMMIODevice(e) => write!(f, "Cannot add a device to the MMIO Bus. {e}"),
             Serial(e) => write!(f, "Error writing to the serial console: {e:?}"),
-            #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+            #[cfg(all(any(target_arch = "aarch64", target_arch = "riscv64"), not(target_os = "windows")))]
             SetupFDT(e) => write!(f, "Error generating or writing FDT: {e:?}"),
             TimerFd(e) => write!(f, "Error creating timer fd: {e}"),
             Vcpu(e) => write!(f, "Vcpu error: {e}"),
@@ -172,10 +176,12 @@ impl Display for Error {
             VcpuResume => write!(f, "vCPUs resume failed."),
             VcpuSpawn(e) => write!(f, "Cannot spawn Vcpu thread: {e}"),
             Vm(e) => write!(f, "Vm error: {e}"),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             VmmObserverInit(e) => write!(
                 f,
                 "Error thrown by observer object on Vmm initialization: {e}"
             ),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             VmmObserverTeardown(e) => {
                 write!(f, "Error thrown by observer object on Vmm teardown: {e}")
             }
@@ -186,10 +192,12 @@ impl Display for Error {
 /// Trait for objects that need custom initialization and teardown during the Vmm lifetime.
 pub trait VmmEventsObserver {
     /// This function will be called during microVm boot.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn on_vmm_boot(&mut self) -> std::result::Result<(), utils::errno::Error> {
         Ok(())
     }
     /// This function will be called on microVm teardown.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn on_vmm_stop(&mut self) -> std::result::Result<(), utils::errno::Error> {
         Ok(())
     }

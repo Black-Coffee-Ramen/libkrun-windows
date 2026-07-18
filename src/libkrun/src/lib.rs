@@ -32,6 +32,8 @@ use std::os::fd::AsRawFd;
 #[cfg(unix)]
 use std::os::fd::{BorrowedFd, FromRawFd, RawFd};
 #[cfg(windows)]
+type RawFd = c_int;
+#[cfg(windows)]
 use std::os::windows::io::BorrowedHandle;
 use std::path::PathBuf;
 use std::slice;
@@ -89,6 +91,17 @@ const KRUNFW_NAME: &str = "libkrunfw-sev.so.5";
 const KRUNFW_NAME: &str = "libkrunfw-tdx.so.5";
 #[cfg(target_os = "macos")]
 const KRUNFW_NAME: &str = "libkrunfw.5.dylib";
+#[cfg(target_os = "windows")]
+const KRUNFW_NAME: &str = "krunfw.dll";
+
+#[cfg(unix)]
+type KrunUid = libc::uid_t;
+#[cfg(unix)]
+type KrunGid = libc::gid_t;
+#[cfg(windows)]
+type KrunUid = u32;
+#[cfg(windows)]
+type KrunGid = u32;
 
 #[cfg(feature = "aws-nitro")]
 static KRUN_NITRO_DEBUG: Mutex<bool> = Mutex::new(false);
@@ -180,8 +193,8 @@ struct ContextConfig {
     /// Console output path, only used by the aws-nitro TryFrom path.
     #[cfg(feature = "aws-nitro")]
     nitro_console_output: Option<PathBuf>,
-    vmm_uid: Option<libc::uid_t>,
-    vmm_gid: Option<libc::gid_t>,
+    vmm_uid: Option<KrunUid>,
+    vmm_gid: Option<KrunGid>,
     #[cfg(all(
         feature = "init-blob",
         not(any(feature = "tee", feature = "aws-nitro"))
@@ -320,11 +333,11 @@ impl ContextConfig {
         self.gpu_shm_size = Some(shm_size);
     }
 
-    fn set_vmm_uid(&mut self, vmm_uid: libc::uid_t) {
+    fn set_vmm_uid(&mut self, vmm_uid: KrunUid) {
         self.vmm_uid = Some(vmm_uid);
     }
 
-    fn set_vmm_gid(&mut self, vmm_gid: libc::gid_t) {
+    fn set_vmm_gid(&mut self, vmm_gid: KrunGid) {
         self.vmm_gid = Some(vmm_gid);
     }
 }
@@ -454,7 +467,10 @@ pub unsafe extern "C" fn krun_init_log(target: RawFd, level: u32, style: u32, op
         0 /* stdin */ => return -libc::EINVAL,
         1 /* stdout */ => Target::Stdout,
         2 /* stderr */ => Target::Stderr,
+        #[cfg(unix)]
         fd => Target::Pipe(Box::new(File::from_raw_fd(fd))),
+        #[cfg(windows)]
+        _ => return -libc::EINVAL,
     };
 
         let filter = log_level_to_filter_str(level);
@@ -1753,6 +1769,8 @@ pub extern "C" fn krun_get_shutdown_eventfd(ctx_id: u32) -> i32 {
                 return efd.get_write_fd();
                 #[cfg(target_os = "linux")]
                 return efd.as_raw_fd();
+                #[cfg(target_os = "windows")]
+                return -libc::EINVAL;
             } else {
                 -libc::EINVAL
             }
@@ -1940,6 +1958,7 @@ fn create_virtio_net(
 
 #[cfg(all(target_arch = "x86_64", not(feature = "tee")))]
 fn map_kernel(ctx_id: u32, kernel_path: &PathBuf) -> i32 {
+    #[cfg(unix)]
     let file = match File::options().read(true).write(false).open(kernel_path) {
         Ok(file) => file,
         Err(err) => {
@@ -1948,8 +1967,10 @@ fn map_kernel(ctx_id: u32, kernel_path: &PathBuf) -> i32 {
         }
     };
 
+    #[cfg(unix)]
     let kernel_size = file.metadata().unwrap().len();
 
+    #[cfg(unix)]
     let kernel_host_addr = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
@@ -1960,10 +1981,25 @@ fn map_kernel(ctx_id: u32, kernel_path: &PathBuf) -> i32 {
             0_i64,
         )
     };
+    #[cfg(unix)]
     if std::ptr::eq(kernel_host_addr, libc::MAP_FAILED) {
         error!("Can't load kernel into process map");
         return -libc::EINVAL;
     }
+
+    #[cfg(windows)]
+    let (kernel_host_addr, kernel_size) = {
+        let data = match std::fs::read(kernel_path) {
+            Ok(data) => data.into_boxed_slice(),
+            Err(err) => {
+                error!("Error opening external kernel: {err}");
+                return -libc::EINVAL;
+            }
+        };
+        let kernel_size = data.len();
+        let kernel_host_addr = Box::leak(data).as_mut_ptr();
+        (kernel_host_addr.cast::<c_void>(), kernel_size)
+    };
 
     let kernel_bundle = KernelBundle {
         host_addr: kernel_host_addr as u64,
@@ -2154,7 +2190,7 @@ unsafe fn load_krunfw_payload(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn krun_setuid(ctx_id: u32, uid: libc::uid_t) -> i32 {
+pub extern "C" fn krun_setuid(ctx_id: u32, uid: KrunUid) -> i32 {
     match CTX_MAP.lock().unwrap().entry(ctx_id) {
         Entry::Occupied(mut ctx_cfg) => {
             let cfg = ctx_cfg.get_mut();
@@ -2167,7 +2203,7 @@ pub extern "C" fn krun_setuid(ctx_id: u32, uid: libc::uid_t) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn krun_setgid(ctx_id: u32, gid: libc::gid_t) -> i32 {
+pub extern "C" fn krun_setgid(ctx_id: u32, gid: KrunGid) -> i32 {
     match CTX_MAP.lock().unwrap().entry(ctx_id) {
         Entry::Occupied(mut ctx_cfg) => {
             let cfg = ctx_cfg.get_mut();
@@ -2923,6 +2959,7 @@ pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
         ctx_cfg.vmr.set_gpu_shm_size(shm_size);
     }
 
+    #[cfg(unix)]
     if let Some(gid) = ctx_cfg.vmm_gid
         && unsafe { libc::setgid(gid) } != 0
     {
@@ -2930,6 +2967,7 @@ pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
         return -std::io::Error::last_os_error().raw_os_error().unwrap();
     }
 
+    #[cfg(unix)]
     if let Some(uid) = ctx_cfg.vmm_uid
         && unsafe { libc::setuid(uid) } != 0
     {

@@ -1,7 +1,14 @@
 // Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+#[cfg(target_os = "linux")]
 use crate::common::{VENDOR_ID_AMD, VENDOR_ID_INTEL};
+
+#[cfg(not(target_os = "linux"))]
+const VENDOR_ID_INTEL: &[u8; 12] = b"GenuineIntel";
+#[cfg(not(target_os = "linux"))]
+const VENDOR_ID_AMD: &[u8; 12] = b"AuthenticAMD";
+
 use std::arch::x86_64::__cpuid as host_cpuid;
 use std::slice;
 
