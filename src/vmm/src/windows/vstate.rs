@@ -16,7 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 use arch::x86_64::windows::{msr, regs};
-use log::{debug, error, info, warn};
+use log::{error, warn};
 use vm_memory::{
     Address, Bytes, GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion,
 };
@@ -441,9 +441,7 @@ pub struct Vcpu {
 impl Vcpu {
     /// Creates a new virtual processor for the given WHP partition.
     pub fn new(vm: &Vm, cpu_id: u32, guest_memory: Arc<GuestMemoryMmap>) -> Result<Self> {
-        eprintln!("[Vcpu::new] Creating vCPU {}", cpu_id);
         let whp_vcpu = WhpVcpu::new(vm.whp_vm.clone(), cpu_id).map_err(Error::VcpuCreate)?;
-        eprintln!("[Vcpu::new] vCPU {} WHP handle created", cpu_id);
 
         Ok(Self {
             whp_vcpu,
@@ -460,22 +458,13 @@ impl Vcpu {
     /// The Windows x86_64 helpers build the bootstrap GDT/IDT, page tables, and baseline MSRs
     /// expected by the guest.
     pub fn configure(&mut self, config: &VcpuConfig, entry_addr: u64, pvh: bool) -> Result<()> {
-        eprintln!("[Vcpu::configure] Configuring vCPU {}", self.cpu_id);
         let _ = config.cpu_template;
 
-        eprintln!("[Vcpu::configure] Setting up MSRs...");
         msr::setup_msrs(&self.whp_vcpu).map_err(Error::Msr)?;
-        eprintln!("[Vcpu::configure] MSRs configured");
-
-        eprintln!("[Vcpu::configure] Setting up segment registers...");
         regs::setup_sregs(&self.guest_memory, &self.whp_vcpu, pvh).map_err(Error::Regs)?;
-        eprintln!("[Vcpu::configure] Segment registers configured");
-
-        eprintln!("[Vcpu::configure] Setting up general registers...");
         regs::setup_regs(&self.whp_vcpu, entry_addr).map_err(Error::Regs)?;
-        eprintln!("[Vcpu::configure] General registers configured");
 
-        eprintln!("[Vcpu::configure] vCPU {} configuration complete", self.cpu_id);
+        eprintln!("[vCPU {}] configured (entry=0x{:x}, pvh={})", self.cpu_id, entry_addr, pvh);
         Ok(())
     }
 
@@ -484,15 +473,7 @@ impl Vcpu {
         // Only actually blocked in WHvRunVirtualProcessor from here until the next exit,
         // so this is where cancel_vcpu stops being a no-op for a halted vCPU.
         self.is_halted.store(false, Ordering::Relaxed);
-        eprintln!("[vCPU {}] ENTERING run() - calling whp_vcpu.run()", self.cpu_id);
-        let result = self.whp_vcpu.run().map_err(Error::VcpuRun);
-        
-        match &result {
-            Ok(exit) => eprintln!("[vCPU {}] EXIT from run(): {:?}", self.cpu_id, exit),
-            Err(e) => eprintln!("[vCPU {}] ERROR from run(): {:?}", self.cpu_id, e),
-        }
-        
-        result
+        self.whp_vcpu.run().map_err(Error::VcpuRun)
     }
 
     /// Sets the MMIO bus used to route device exits.
@@ -540,13 +521,6 @@ impl Vcpu {
 
         let is_write = access.Direction != 0;
         let port = access.Port;
-        let value = access.Data;
-
-        eprintln!("[vCPU {}] IO {} port 0x{:x} size {} value 0x{:x}",
-            vcpu.cpu_id,
-            if is_write { "WRITE" } else { "READ" },
-            port, size, value
-        );
 
         let handled = if is_write {
             bus.write(vcpu.cpu_id as u64, access.Port as u64, &data[..size])
@@ -558,19 +532,11 @@ impl Vcpu {
             handled
         };
 
-        if handled && port == 0x3f8 && is_write {
-            let byte = (value & 0xff) as u8;
-            if byte != 0 && byte != 0x0D {
-                eprint!("{}", byte as char);
-            }
-        }
-
         if !handled {
             // No device is registered at this port (e.g. PCI config space we don't
             // emulate). Real hardware/firmware treats unmapped I/O space as reads of
             // all-ones and ignored writes rather than faulting the guest, so do the
             // same instead of killing the vCPU over an unimplemented device.
-            eprintln!("[vCPU {}] IO port 0x{:x} unhandled, ignoring", vcpu.cpu_id, port);
             if !is_write {
                 access.Data = u32::MAX >> (8 * (data.len() - size));
             }
@@ -594,12 +560,6 @@ impl Vcpu {
             eprintln!("[vCPU {}] MMIO callback: invalid size {}", vcpu.cpu_id, size);
             return E_FAIL;
         }
-
-        eprintln!("[vCPU {}] MMIO {} gpa 0x{:x} size {}",
-            vcpu.cpu_id,
-            if access.Direction != 0 { "WRITE" } else { "READ" },
-            access.GpaAddress, size
-        );
 
         let handled = if access.Direction != 0 {
             bus.write(vcpu.cpu_id as u64, access.GpaAddress, &access.Data[..size])
@@ -864,10 +824,7 @@ impl Vcpu {
 
         match exit {
             VcpuExitReason::CpuidAccess => {
-                eprintln!("[vCPU {}] CPUID ACCESS - this is the FIRST exit the kernel should make", self.cpu_id);
                 let cpuid = self.whp_vcpu.cpuid_exit_info();
-                eprintln!("[vCPU {}] CPUID eax=0x{:x} ecx=0x{:x}",
-                    self.cpu_id, cpuid.default_eax, cpuid.default_ecx);
                 self.whp_vcpu
                     .complete_cpuid(
                         cpuid.default_eax,
@@ -876,39 +833,29 @@ impl Vcpu {
                         cpuid.default_edx,
                     )
                     .map_err(Error::VcpuRun)?;
-                eprintln!("[vCPU {}] CPUID completed", self.cpu_id);
             }
             VcpuExitReason::MsrAccess => {
                 let msr = self.whp_vcpu.msr_exit_info();
-                eprintln!("[vCPU {}] MSR ACCESS: 0x{:x} (write={}) - kernel is probing MSRs", 
-                    self.cpu_id, msr.msr_number, msr.is_write);
-                
                 if msr.is_write {
                     // For writes, advance RIP past the WRMSR instruction
-                    eprintln!("[vCPU {}] MSR write 0x{:x} - advancing RIP", self.cpu_id, msr.msr_number);
                     self.whp_vcpu.advance_rip().map_err(|e| {
-                        eprintln!("[vCPU {}] MSR write advance failed: {:?}", self.cpu_id, e);
+                        eprintln!("[vCPU {}] MSR write 0x{:x} advance failed: {:?}", self.cpu_id, msr.msr_number, e);
                         Error::VcpuRun(e)
                     })?;
                 } else {
                     // For reads, return 0 (crude but lets kernel continue)
-                    eprintln!("[vCPU {}] MSR read 0x{:x} - returning 0", self.cpu_id, msr.msr_number);
                     self.whp_vcpu.complete_msr_read(0, 0).map_err(|e| {
-                        eprintln!("[vCPU {}] MSR read complete failed: {:?}", self.cpu_id, e);
+                        eprintln!("[vCPU {}] MSR read 0x{:x} complete failed: {:?}", self.cpu_id, msr.msr_number, e);
                         Error::VcpuRun(e)
                     })?;
                 }
-                eprintln!("[vCPU {}] MSR handling complete", self.cpu_id);
             }
             VcpuExitReason::InterruptWindow => {
-                eprintln!("[vCPU {}] INTERRUPT WINDOW - vCPU ready for interrupts", self.cpu_id);
                 self.whp_vcpu
                     .clear_interrupt_window()
                     .map_err(Error::VcpuRun)?;
             }
             VcpuExitReason::IoPortAccess => {
-                eprintln!("[vCPU {}] IO PORT ACCESS - port={:?}", self.cpu_id, self.whp_vcpu.io_port_access_context());
-                debug!("WHP I/O port access exit on vCPU {}", self.cpu_id);
                 let emulator = self.create_emulator()?;
                 unsafe {
                     emulator
@@ -919,11 +866,8 @@ impl Vcpu {
                         )
                         .map_err(Error::Emulator)?;
                 }
-                eprintln!("[vCPU {}] IO port emulation complete", self.cpu_id);
             }
             VcpuExitReason::MemoryAccess => {
-                eprintln!("[vCPU {}] MMIO ACCESS - gpa={:?}", self.cpu_id, self.whp_vcpu.memory_access_context());
-                debug!("WHP MMIO access exit on vCPU {}", self.cpu_id);
                 let emulator = self.create_emulator()?;
                 unsafe {
                     emulator
@@ -934,34 +878,11 @@ impl Vcpu {
                         )
                         .map_err(Error::Emulator)?;
                 }
-                eprintln!("[vCPU {}] MMIO emulation complete", self.cpu_id);
             }
             VcpuExitReason::Halt => {
-                eprintln!("[vCPU {}] HALT - vCPU stopped (HLT instruction)", self.cpu_id);
-                info!("WHP vCPU {} stopped: {exit:?}", self.cpu_id);
                 self.is_halted.store(true, Ordering::Relaxed);
             }
-            VcpuExitReason::Canceled => {
-                // jiffies_64, from System.map-virt; only valid for this specific kernel build.
-                const JIFFIES_GPA: u64 = 0x24079c0;
-                let jiffies = self.guest_memory.read_obj::<u64>(GuestAddress(JIFFIES_GPA)).ok();
-                if let Ok([rip, rflags]) = self
-                    .whp_vcpu
-                    .get_registers64([WHvX64RegisterRip, WHvX64RegisterRflags])
-                {
-                    eprintln!(
-                        "[vCPU {}] CANCELED - rip=0x{:016x} rflags=0x{:016x} IF={} jiffies={:?}",
-                        self.cpu_id,
-                        rip,
-                        rflags,
-                        rflags & 0x200 != 0,
-                        jiffies,
-                    );
-                } else {
-                    eprintln!("[vCPU {}] CANCELED - vCPU was canceled", self.cpu_id);
-                }
-                info!("WHP vCPU {} canceled", self.cpu_id);
-            }
+            VcpuExitReason::Canceled => {}
             VcpuExitReason::Exception => {
                 let info = self.whp_vcpu.exception_exit_info();
                 eprintln!(
@@ -973,16 +894,12 @@ impl Vcpu {
                     info.exception_parameter,
                 );
                 self.dump_unrecoverable_exception();
-                eprintln!("[vCPU {}] Sleeping 10s for analysis...", self.cpu_id);
-                std::thread::sleep(std::time::Duration::from_secs(10));
                 warn!("WHP vCPU {} hit exception vector {}", self.cpu_id, info.exception_type);
                 return Err(Error::UnsupportedExit(exit));
             }
             VcpuExitReason::UnrecoverableException => {
                 eprintln!("[vCPU {}] UNRECOVERABLE EXCEPTION!", self.cpu_id);
                 self.dump_unrecoverable_exception();
-                eprintln!("[vCPU {}] Sleeping 10s for analysis...", self.cpu_id);
-                std::thread::sleep(std::time::Duration::from_secs(10));
                 warn!("WHP vCPU {} exited with unrecoverable exception", self.cpu_id);
                 return Err(Error::UnsupportedExit(exit));
             }
@@ -1008,7 +925,6 @@ impl Vcpu {
     /// Starts the vCPU on its own thread and returns a control handle.
     pub fn start_threaded(self) -> Result<VcpuHandle> {
         let cpu_id = self.cpu_id; // Capture cpu_id before moving self
-        eprintln!("[Vcpu::start_threaded] Starting vCPU {} on thread", cpu_id);
         let (event_sender, event_receiver) = mpsc::channel();
         let (response_sender, response_receiver) = mpsc::channel();
         let vcpu_thread = thread::Builder::new()
@@ -1016,7 +932,7 @@ impl Vcpu {
             .spawn(move || self.run_loop(event_receiver, response_sender))
             .map_err(Error::VcpuSpawn)?;
 
-        eprintln!("[Vcpu::start_threaded] vCPU {} thread spawned", cpu_id);
+        eprintln!("[vCPU {}] started", cpu_id);
         Ok(VcpuHandle::new(event_sender, response_receiver, vcpu_thread))
     }
 
@@ -1025,7 +941,6 @@ impl Vcpu {
 
     /// Injects an interrupt into this vCPU.
     pub fn inject_interrupt(&mut self, vector: u8) -> Result<()> {
-        eprintln!("[vCPU {}] Injecting interrupt vector {}", self.cpu_id, vector);
         self.whp_vcpu
             .vm()
             .request_interrupt(&InterruptRequest {
@@ -1075,10 +990,8 @@ impl Vcpu {
                 io_bus: self.io_bus.clone().unwrap_or_default(),
             };
             
-            eprintln!("[vCPU {}] Calling run()", self.cpu_id);
             match self.run() {
                 Ok(exit) => {
-                    eprintln!("[vCPU {}] Handling exit: {:?}", self.cpu_id, exit);
                     if self.handle_exit(exit, &handlers).is_err() {
                         eprintln!("[vCPU {}] Exit handling failed, exiting thread", self.cpu_id);
                         let _ = response_sender.send(VcpuResponse::Exited(1));

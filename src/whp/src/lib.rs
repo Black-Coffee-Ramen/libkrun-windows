@@ -925,7 +925,6 @@ impl WhpVcpu {
     /// [`vp_exit_context`], [`io_port_access_context`], and
     /// [`memory_access_context`] for passing to the instruction emulator.
     pub fn run(&mut self) -> Result<VcpuExitReason, Error> {
-        eprintln!("[WhpVcpu::run] Running vCPU {}", self.index);
         let hr = unsafe {
             WHvRunVirtualProcessor(
                 self.vm.partition_handle(),
@@ -939,9 +938,7 @@ impl WhpVcpu {
             return Err(Error::RunVirtualProcessor(hr));
         }
 
-        let reason = Self::decode_reason(&self.exit_context);
-        eprintln!("[WhpVcpu::run] Exit reason: {:?}", reason);
-        Ok(reason)
+        Ok(Self::decode_reason(&self.exit_context))
     }
 
     pub fn vp_exit_context(&self) -> *const WHV_VP_EXIT_CONTEXT {
