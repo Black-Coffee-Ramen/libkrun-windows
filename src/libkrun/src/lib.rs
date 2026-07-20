@@ -1956,6 +1956,175 @@ fn create_virtio_net(
         .expect("Failed to create network interface");
 }
 
+/// Host buffer holding an ELF image's PT_LOAD segments laid out at their physical
+/// addresses, ready for a flat copy into guest memory.
+#[cfg(all(target_arch = "x86_64", not(feature = "tee")))]
+struct FlattenedElfImage {
+    host_addr: *mut u8,
+    size: usize,
+    guest_addr: u64,
+    entry_addr: u64,
+    /// True when `entry_addr` came from a `XEN_ELFNOTE_PHYS32_ENTRY` note rather than
+    /// `e_entry`. That entry point (Linux's `pvh_start_xen`) expects EBX to hold the
+    /// physical address of a `hvm_start_info` struct instead of the legacy `boot_params`
+    /// convention, so the caller must set that up before jumping there.
+    pvh: bool,
+}
+
+/// Scans an ELF's `PT_NOTE` segments for `XEN_ELFNOTE_PHYS32_ENTRY` (note type 18), which a
+/// PVH-capable Linux kernel uses to advertise its `pvh_start_xen` entry point. Returns the
+/// advertised physical address if present.
+#[cfg(all(target_arch = "x86_64", not(feature = "tee")))]
+fn find_pvh_entry(raw: &[u8], e_phoff: u64, e_phentsize: usize, e_phnum: usize) -> Option<u64> {
+    const PT_NOTE: u32 = 4;
+    const XEN_ELFNOTE_PHYS32_ENTRY: u32 = 18;
+
+    let u32_at = |off: usize| -> Option<u32> {
+        raw.get(off..off + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    };
+    let u64_at = |off: usize| -> Option<u64> {
+        raw.get(off..off + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+    };
+
+    for i in 0..e_phnum {
+        let base = e_phoff as usize + i * e_phentsize;
+        if u32_at(base)? != PT_NOTE {
+            continue;
+        }
+        let p_offset = u64_at(base + 8)? as usize;
+        let p_filesz = u64_at(base + 32)? as usize;
+        let notes = raw.get(p_offset..p_offset + p_filesz)?;
+
+        let mut pos = 0usize;
+        while pos + 12 <= notes.len() {
+            let namesz = u32::from_le_bytes(notes[pos..pos + 4].try_into().unwrap()) as usize;
+            let descsz = u32::from_le_bytes(notes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            let note_type = u32::from_le_bytes(notes[pos + 8..pos + 12].try_into().unwrap());
+            pos += 12;
+            let name_end = pos.checked_add(namesz)?;
+            let name = notes.get(pos..name_end)?;
+            pos = (name_end + 3) & !3;
+            let desc_end = pos.checked_add(descsz)?;
+            let desc = notes.get(pos..desc_end)?;
+            pos = (desc_end + 3) & !3;
+
+            if name.starts_with(b"Xen") && note_type == XEN_ELFNOTE_PHYS32_ENTRY {
+                return match desc.len() {
+                    4 => Some(u32::from_le_bytes(desc.try_into().unwrap()) as u64),
+                    8 => Some(u64::from_le_bytes(desc.try_into().unwrap())),
+                    _ => None,
+                };
+            }
+        }
+    }
+    None
+}
+
+/// `map_kernel`'s "Raw" format flat-copies the kernel file to a fixed guest address, which
+/// is only correct for a headerless image. A `vmlinux`-style ELF file's actual code starts
+/// well past the ELF/program headers (wherever its first `PT_LOAD` segment's file offset
+/// is), so a naive flat copy puts ELF header bytes where the guest expects `startup_32`.
+///
+/// If `raw` is a 64-bit little-endian ELF, this resolves its `PT_LOAD` segments into a
+/// freshly allocated, page-aligned buffer matching their physical-address layout
+/// (zero-filling BSS) and returns it along with the guest load address and entry point
+/// translated from the segment containing `e_entry`. Returns `None` for non-ELF input, so
+/// callers can fall back to the flat-copy behavior for genuinely raw images.
+#[cfg(all(target_arch = "x86_64", not(feature = "tee")))]
+fn flatten_elf_image(raw: &[u8]) -> Option<FlattenedElfImage> {
+    const PT_LOAD: u32 = 1;
+    const EHDR_SIZE: usize = 64;
+
+    if raw.len() < EHDR_SIZE || raw[0..4] != *b"\x7fELF" || raw[4] != 2 || raw[5] != 1 {
+        return None;
+    }
+
+    let u16_at = |off: usize| -> Option<u16> {
+        raw.get(off..off + 2).map(|b| u16::from_le_bytes(b.try_into().unwrap()))
+    };
+    let u32_at = |off: usize| -> Option<u32> {
+        raw.get(off..off + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+    };
+    let u64_at = |off: usize| -> Option<u64> {
+        raw.get(off..off + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+    };
+
+    let e_entry = u64_at(24)?;
+    let e_phoff = u64_at(32)?;
+    let e_phentsize = u16_at(54)? as usize;
+    let e_phnum = u16_at(56)? as usize;
+
+    struct Segment {
+        offset: u64,
+        vaddr: u64,
+        paddr: u64,
+        filesz: u64,
+        memsz: u64,
+    }
+
+    let mut segments = Vec::new();
+    let mut min_paddr = u64::MAX;
+    let mut max_end = 0u64;
+
+    for i in 0..e_phnum {
+        let base = e_phoff as usize + i * e_phentsize;
+        if u32_at(base)? != PT_LOAD {
+            continue;
+        }
+        let seg = Segment {
+            offset: u64_at(base + 8)?,
+            vaddr: u64_at(base + 16)?,
+            paddr: u64_at(base + 24)?,
+            filesz: u64_at(base + 32)?,
+            memsz: u64_at(base + 40)?,
+        };
+        min_paddr = min_paddr.min(seg.paddr);
+        max_end = max_end.max(seg.paddr.checked_add(seg.memsz)?);
+        segments.push(seg);
+    }
+
+    if segments.is_empty() {
+        return None;
+    }
+
+    let size = max_end.checked_sub(min_paddr)? as usize;
+    let layout = std::alloc::Layout::from_size_align(size, 4096).ok()?;
+    let host_addr = unsafe { std::alloc::alloc_zeroed(layout) };
+    if host_addr.is_null() {
+        return None;
+    }
+
+    let mut entry_addr = e_entry;
+    for seg in &segments {
+        let src = raw.get(seg.offset as usize..(seg.offset + seg.filesz) as usize)?;
+        let dst_off = (seg.paddr - min_paddr) as usize;
+        unsafe {
+            std::ptr::copy_nonoverlapping(src.as_ptr(), host_addr.add(dst_off), src.len());
+        }
+        if e_entry >= seg.vaddr && e_entry < seg.vaddr + seg.memsz {
+            entry_addr = seg.paddr + (e_entry - seg.vaddr);
+        }
+    }
+
+    // Prefer the PVH entry point when the kernel advertises one: `e_entry` for a
+    // vmlinux is 64-bit code reached only after the legacy startup_32/pvh_start_xen
+    // stub has already switched the CPU into long mode, so jumping straight to it
+    // from a cold boot runs 64-bit instructions on a CPU still in protected mode.
+    let pvh_entry = find_pvh_entry(raw, e_phoff, e_phentsize, e_phnum);
+    let pvh = pvh_entry.is_some();
+    if let Some(pvh_addr) = pvh_entry {
+        entry_addr = pvh_addr;
+    }
+
+    Some(FlattenedElfImage {
+        host_addr,
+        size,
+        guest_addr: min_paddr,
+        entry_addr,
+        pvh,
+    })
+}
+
 #[cfg(all(target_arch = "x86_64", not(feature = "tee")))]
 fn map_kernel(ctx_id: u32, kernel_path: &PathBuf) -> i32 {
     #[cfg(unix)]
@@ -1987,25 +2156,92 @@ fn map_kernel(ctx_id: u32, kernel_path: &PathBuf) -> i32 {
         return -libc::EINVAL;
     }
 
-    #[cfg(windows)]
+    // #[cfg(windows)]
+    // let (kernel_host_addr, kernel_size) = {
+    //     let data = match std::fs::read(kernel_path) {
+    //         Ok(data) => data.into_boxed_slice(),
+    //         Err(err) => {
+    //             error!("Error opening external kernel: {err}");
+    //             return -libc::EINVAL;
+    //         }
+    //     };
+    //     let kernel_size = data.len();
+    //     let kernel_host_addr = Box::leak(data).as_mut_ptr();
+    //     (kernel_host_addr.cast::<c_void>(), kernel_size)
+    // };
+
+        #[cfg(windows)]
     let (kernel_host_addr, kernel_size) = {
-        let data = match std::fs::read(kernel_path) {
-            Ok(data) => data.into_boxed_slice(),
+        use std::io::Read;
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc,
+        };
+
+        let mut file = match std::fs::File::open(kernel_path) {
+            Ok(file) => file,
             Err(err) => {
                 error!("Error opening external kernel: {err}");
                 return -libc::EINVAL;
             }
         };
-        let kernel_size = data.len();
-        let kernel_host_addr = Box::leak(data).as_mut_ptr();
-        (kernel_host_addr.cast::<c_void>(), kernel_size)
+
+        let metadata = match file.metadata() {
+            Ok(metadata) => metadata,
+            Err(err) => {
+                error!("Error reading kernel metadata: {err}");
+                return -libc::EINVAL;
+            }
+        };
+
+        let kernel_size = metadata.len() as usize;
+        if kernel_size == 0 {
+            error!("Kernel image is empty");
+            return -libc::EINVAL;
+        }
+
+        let alloc_size = (kernel_size + 0xfff) & !0xfff;
+        let kernel_host_addr = unsafe {
+            VirtualAlloc(
+                std::ptr::null_mut(),
+                alloc_size,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+        };
+
+        if kernel_host_addr.is_null() {
+            error!("Failed to allocate kernel memory");
+            return -libc::ENOMEM;
+        }
+
+        // let buf = unsafe { std::slice::from_raw_parts_mut(kernel_host_addr, kernel_size) };
+        let buf = unsafe { std::slice::from_raw_parts_mut(kernel_host_addr.cast::<u8>(), kernel_size) };
+        if let Err(err) = file.read_exact(buf) {
+            error!("Error reading kernel: {err}");
+            return -libc::EINVAL;
+        }
+
+        (kernel_host_addr, kernel_size)
     };
 
-    let kernel_bundle = KernelBundle {
-        host_addr: kernel_host_addr as u64,
-        guest_addr: 0x8000_0000,
-        entry_addr: 0x8000_0000,
-        size: kernel_size as usize,
+    let raw_kernel = unsafe {
+        std::slice::from_raw_parts(kernel_host_addr as *const u8, kernel_size as usize)
+    };
+    let kernel_bundle = match flatten_elf_image(raw_kernel) {
+        Some(elf) => KernelBundle {
+            host_addr: elf.host_addr as u64,
+            guest_addr: elf.guest_addr,
+            entry_addr: elf.entry_addr,
+            size: elf.size,
+            pvh: elf.pvh,
+        },
+        None => KernelBundle {
+            host_addr: kernel_host_addr as u64,
+            guest_addr: 0x0100_0000,
+            entry_addr: 0x0100_0000,
+            size: kernel_size as usize,
+            pvh: false,
+        },
     };
 
     match CTX_MAP.lock().unwrap().entry(ctx_id) {
@@ -2164,6 +2400,7 @@ unsafe fn load_krunfw_payload(
         guest_addr: kernel_guest_addr,
         entry_addr: kernel_entry_addr,
         size: kernel_size,
+        pvh: false,
     };
     vmr.set_kernel_bundle(kernel_bundle).unwrap();
 
@@ -2853,9 +3090,12 @@ pub unsafe extern "C" fn krun_set_kernel_console(ctx_id: u32, console_id: *const
     }
 }
 
+
 #[unsafe(no_mangle)]
 #[allow(unreachable_code)]
 pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
+    eprintln!("[krun_start_enter] ENTERED");
+    
     #[cfg(target_os = "linux")]
     {
         let prname = match env::var("HOSTNAME") {
@@ -2904,12 +3144,6 @@ pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
         }
     }
 
-    /*
-     * Before krun_start_enter() is called in an encrypted context, the TEE
-     * config must have been set via krun_set_tee_config_file(). If the TEE
-     * config is not set by this point, print the relevant error message and
-     * fail.
-     */
     #[cfg(feature = "tee")]
     if let Some(tee_config) = ctx_cfg.get_tee_config_file() {
         if let Err(e) = ctx_cfg.vmr.set_tee_config(tee_config) {
@@ -2977,18 +3211,26 @@ pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
 
     let (sender, _receiver) = unbounded();
 
+    eprintln!("[krun_start_enter] build_microvm returned, starting threads...");
+
+    // Unified build_microvm call for all platforms
     let _vmm = match vmm::builder::build_microvm(
         &ctx_cfg.vmr,
         &mut event_manager,
         ctx_cfg.shutdown_efd,
         sender,
     ) {
-        Ok(vmm) => vmm,
+        Ok(vmm) => {
+            eprintln!("[krun_start_enter] build_microvm succeeded, vmm pointer: {:p}", &vmm);
+            vmm
+        }
         Err(e) => {
-            error!("Building the microVM failed: {e:?}");
+            eprintln!("[krun_start_enter] build_microvm FAILED: {:?}", e);
             return -libc::EINVAL;
         }
     };
+
+    eprintln!("[krun_start_enter] build_microvm completed successfully");
 
     #[cfg(target_os = "macos")]
     if ctx_cfg.gpu_virgl_flags.is_some() {
@@ -3003,16 +3245,31 @@ pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
     #[cfg(any(feature = "amd-sev", feature = "tdx"))]
     vmm::worker::start_worker_thread(_vmm.clone(), _receiver.clone()).unwrap();
 
-    loop {
-        match event_manager.run() {
-            Ok(_) => {}
-            Err(e) => {
-                error!("Error in EventManager loop: {e:?}");
-                return -libc::EINVAL;
+    // Windows path: wait for vCPUs and return.
+    #[cfg(target_os = "windows")]
+    {
+        eprintln!("[krun_start_enter] Starting vCPU threads...");
+        _vmm.lock().unwrap().start_pit_timer();
+        _vmm.lock().unwrap().wait_for_vcpus();
+        eprintln!("[krun_start_enter] all vCPUs exited");
+        KRUN_SUCCESS
+    }
+
+    // Non-Windows: run the event loop.
+    #[cfg(not(target_os = "windows"))]
+    {
+        loop {
+            match event_manager.run() {
+                Ok(_) => {}
+                Err(e) => {
+                    error!("Error in EventManager loop: {e:?}");
+                    return -libc::EINVAL;
+                }
             }
         }
     }
 }
+
 
 #[cfg(feature = "aws-nitro")]
 #[unsafe(no_mangle)]

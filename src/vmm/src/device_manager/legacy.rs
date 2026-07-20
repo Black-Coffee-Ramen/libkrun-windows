@@ -42,6 +42,7 @@ pub struct PortIODeviceManager {
     pub cmos: Arc<Mutex<devices::legacy::Cmos>>,
     pub stdio_serial: Vec<Arc<Mutex<devices::legacy::Serial>>>,
     pub i8042: Arc<Mutex<devices::legacy::I8042Device>>,
+    pub pit: Arc<Mutex<devices::legacy::Pit>>,
 
     pub com_evt_1: EventFd,
     pub com_evt_2: EventFd,
@@ -74,16 +75,24 @@ impl PortIODeviceManager {
 
         let kbd_evt = EventFd::new(utils::eventfd::EFD_NONBLOCK).map_err(Error::EventFd)?;
 
-        let i8042 = Arc::new(Mutex::new(devices::legacy::I8042Device::new(
+        let mut i8042_device = devices::legacy::I8042Device::new(
             i8042_reset_evfd,
             kbd_evt.try_clone().map_err(Error::EventFd)?,
-        )));
+        );
+
+        let pit = Arc::new(Mutex::new(devices::legacy::Pit::new()));
+        let pit_speaker: Arc<Mutex<dyn devices::BusDevice>> =
+            Arc::new(Mutex::new(pit.lock().unwrap().speaker_port()));
+        i8042_device.set_pit_speaker(pit_speaker);
+
+        let i8042 = Arc::new(Mutex::new(i8042_device));
 
         Ok(PortIODeviceManager {
             io_bus,
             cmos,
             stdio_serial,
             i8042,
+            pit,
             com_evt_1: evts[0].try_clone().map_err(Error::EventFd)?,
             com_evt_2: evts[1].try_clone().map_err(Error::EventFd)?,
             com_evt_3: evts[2].try_clone().map_err(Error::EventFd)?,
@@ -96,6 +105,9 @@ impl PortIODeviceManager {
     pub fn register_devices(&mut self) -> Result<()> {
         self.io_bus
             .insert(self.cmos.clone(), 0x70, 0x8)
+            .map_err(Error::BusError)?;
+        self.io_bus
+            .insert(self.pit.clone(), 0x40, 0x4)
             .map_err(Error::BusError)?;
 
         if let Some(serial) = self.stdio_serial.first() {

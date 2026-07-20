@@ -7,6 +7,7 @@
 
 use std::fmt;
 use std::num::Wrapping;
+use std::sync::{Arc, Mutex};
 use std::{io, result};
 use utils::eventfd::EventFd;
 
@@ -43,6 +44,10 @@ const OFS_STATUS: u64 = 4;
 
 /// Offset of the data port (port 0x60)
 const OFS_DATA: u64 = 0;
+
+/// Offset of the NMI status/control port (port 0x61). Not part of the i8042 itself, but
+/// this device's registered bus range (0x60-0x64) happens to include it.
+const OFS_PIT_SPEAKER: u64 = 1;
 
 /// i8042 commands
 /// These values are written by the guest driver to port 0x64.
@@ -93,6 +98,10 @@ pub struct I8042Device {
     buf: [u8; BUF_SIZE],
     bhead: Wrapping<usize>,
     btail: Wrapping<usize>,
+
+    /// Handles port 0x61 (NMI status/control), which falls inside this device's
+    /// registered range but isn't an i8042 register. `None` leaves it unhandled.
+    pit_speaker: Option<Arc<Mutex<dyn BusDevice>>>,
 }
 
 impl I8042Device {
@@ -108,7 +117,13 @@ impl I8042Device {
             buf: [0; BUF_SIZE],
             bhead: Wrapping(0),
             btail: Wrapping(0),
+            pit_speaker: None,
         }
+    }
+
+    /// Delegates port 0x61 (within this device's registered range) to `device`.
+    pub fn set_pit_speaker(&mut self, device: Arc<Mutex<dyn BusDevice>>) {
+        self.pit_speaker = Some(device);
     }
 
     /// Returns a clone of the CPU reset event fd
@@ -200,6 +215,11 @@ impl BusDevice for I8042Device {
         }
 
         match offset {
+            OFS_PIT_SPEAKER => {
+                if let Some(device) = &self.pit_speaker {
+                    device.lock().unwrap().read(_vcpuid, 0, data);
+                }
+            }
             OFS_STATUS => data[0] = self.status,
             OFS_DATA => {
                 // The guest wants to read a byte from port 0x60. For the 8042, that means the top
@@ -226,6 +246,11 @@ impl BusDevice for I8042Device {
         }
 
         match offset {
+            OFS_PIT_SPEAKER => {
+                if let Some(device) = &self.pit_speaker {
+                    device.lock().unwrap().write(_vcpuid, 0, data);
+                }
+            }
             OFS_STATUS if data[0] == CMD_RESET_CPU => {
                 // The guest wants to assert the CPU reset line. We handle that by triggering
                 // our exit event fd. Meaning Firecracker will be exiting as soon as the VMM

@@ -18,3 +18,5 @@ examples/rootfs_fedora
 test-prefix
 /linux-sysroot
 /freebsd-sysroot
+alpine-netboot.tar.gz
+boot/modloop-lts

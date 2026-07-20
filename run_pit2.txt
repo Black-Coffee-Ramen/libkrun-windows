@@ -1,0 +1,1197 @@
+[*] Creating WHP microVM context...
+[*] Context ID: 0
+[*] Setting 1 vCPU, 256 MB RAM...
+[*] Setting kernel: "\\\\?\\C:\\Users\\athiy\\Downloads\\libkrun-windows\\vmlinux", initrd: "\\\\?\\C:\\Users\\athiy\\Downloads\\libkrun-windows\\initrd.img"
+[*] Starting VM - you should see kernel boot messages...
+[krun_start_enter] ENTERED
+[krun_start_enter] build_microvm returned, starting threads...
+[build_microvm] ENTERED
+[build_microvm] Payload chosen
+[build_microvm] guest_memory created
+[build_microvm] vcpu_config: vcpu_count=1
+[setup_vm_windows] ENTERED
+[setup_vm_windows] vm_config: mem_size_mib=Some(256), vcpu_count=Some(1)
+[Vm::new] Checking hypervisor availability...
+[Vm::new] Creating WHP partition with 1 vCPUs
+[WhpVm::new] START with 1 vCPUs
+[WhpVm::new] Calling WHvCreatePartition...
+[WhpVm::new] WHvCreatePartition succeeded, handle: 0x2AD093C04E0
+[WhpVm::new] Detecting TSC frequency...
+[detect_tsc_frequency] START
+[detect_tsc_frequency] max_leaf: 13
+[detect_tsc_frequency] CPUID 0x15/0x16 unavailable, measuring TSC frequency via QPC
+[detect_tsc_frequency] QPC frequency: 10000000
+[detect_tsc_frequency] start_qpc: 1436816073265
+[detect_tsc_frequency] start_tsc: 430268841701040
+[detect_tsc_frequency] target_qpc: 1436816173265
+[detect_tsc_frequency] Reached target after 378645 iterations, end_qpc: 1436816173265
+[detect_tsc_frequency] end_tsc: 430268871830460
+[detect_tsc_frequency] qpc_elapsed: 100000
+[detect_tsc_frequency] Measured frequency: 3012942000 Hz (3012 MHz)
+[WhpVm::new] TSC frequency: 3012942000 Hz
+[WhpVm::new] Configuring partition...
+[configure_partition] Setting processor count...
+[configure_partition] Processor count set OK
+[configure_partition] Setting APIC emulation mode...
+[configure_partition] APIC mode set OK
+[configure_partition] Setting extended VM exits...
+[configure_partition] Extended VM exits set OK
+[configure_partition] Setting exception exit bitmap...
+[configure_partition] Exception exit bitmap set OK
+[configure_partition] Setting MSR exit bitmap...
+[configure_partition] MSR exit bitmap not supported (SetPartitionProperty(-2147024809)), continuing
+[configure_partition] Getting processor features banks...
+[configure_partition] Processor features banks count: 2
+[configure_partition] Setting processor features banks...
+[configure_partition] Processor features banks set OK
+[configure_partition] Setting synthetic processor features banks...
+[configure_partition] Synthetic processor features banks set OK
+[configure_partition] Building CPUID results list...
+[configure_partition] Setting CPUID result list (9 entries)...
+[configure_partition] CPUID result list set OK
+[configure_partition] Calling WHvSetupPartition...
+[configure_partition] WHvSetupPartition succeeded!
+[WhpVm::new] Partition configured successfully
+[Vm::new] WHP partition created successfully
+[setup_vm_windows] Vm created
+[setup_vm_windows] Calling memory_init with guest_memory...
+[Vm::memory_init] Initializing guest memory...
+[Vm::memory_init] Mapping region: GPA 0x0, size 0x1000000, host 0x0x2ad0d440000
+[Vm::map_memory] Mapping GPA 0x0 size 0x1000000
+[Vm::map_memory] Mapping complete
+[Vm::memory_init] Mapping region: GPA 0x1000000, size 0x1e2c000, host 0x0x2ad1e440000
+[Vm::map_memory] Mapping GPA 0x1000000 size 0x1e2c000
+[Vm::map_memory] Mapping complete
+[Vm::memory_init] Mapping region: GPA 0x2e2c000, size 0x10000000, host 0x0x2ad0e440000
+[Vm::map_memory] Mapping GPA 0x2e2c000 size 0x10000000
+[Vm::map_memory] Mapping complete
+[Vm::memory_init] Guest memory initialization complete
+[setup_vm_windows] memory_init succeeded
+[build_microvm] VM setup complete
+[build_microvm] Setting up serial consoles...
+[build_microvm] Serial consoles set up, count=1
+[build_microvm] exit_evt created, creating PortIODeviceManager...
+[build_microvm] PortIODeviceManager created, creating MMIODeviceManager...
+[build_microvm] MMIODeviceManager created
+[build_microvm] Setting up Windows x86_64 VM...
+[build_microvm] IrqChip created
+[build_microvm] Legacy devices attached
+[build_microvm] kernel_boot=true
+[build_microvm] Calling create_vcpus_x86_64...
+[create_vcpus_x86_64] ENTERED, vcpu_count=1
+[create_vcpus_x86_64] Creating vCPU 0
+[Vm::create_vcpu] Creating vCPU 0
+[Vcpu::new] Creating vCPU 0
+[WhpVcpu::new] Creating vCPU 0
+[WhpVcpu::new] vCPU 0 created successfully
+[Vcpu::new] vCPU 0 WHP handle created
+[Vm::create_vcpu] vCPU 0 created successfully
+[create_vcpus_x86_64] vCPU 0 created, now configuring
+[Vcpu::configure] Configuring vCPU 0
+[Vcpu::configure] Setting up MSRs...
+[WHP msr] sysenter_cs=0x0000000000000000 sysenter_esp=0x0000000000000000 sysenter_eip=0x0000000000000000 star=0x0000000000000000 cstar=0x0000000000000000 sfmask=0x0000000000000000 lstar=0x0000000000000000 tsc=0x0000000000000000 mtrr_def_type=0x0000000000000806
+[Vcpu::configure] MSRs configured
+[Vcpu::configure] Setting up segment registers...
+[WHP regs] PVH hvm_start_info written at 0xc100, memmap at 0xc000 (0..0x12e2c000), EBX set
+[WHP regs] BSP GDT base=0x0000000000000500 limit=0x0027 CS selector=0x0010 base=0x0000000000000000 limit=0xffffffff type=0xb l=0 db=1 present=1
+[WHP regs] BSP page tables cr3=0x0000000000009000 pml4e=0x000000000000a003 pdpte=0x000000000000b003 pde[0]=0x0000000000000083 pde[kernel@0x01000000]=0x0000000001000083
+[WHP regs] BSP control cr0=0x0000000060000011 cr3=0x0000000000009000 cr4=0x0000000000000020 efer=0x0000000000000100
+[WHP regs] BSP control bits cr0.PE=true cr0.PG=false cr4.PAE=true efer.LME=true efer.LMA=false
+[WHP regs] BSP CS readback immediately after set: sel=0x0010 base=0x0000000000000000 limit=0xffffffff attr=0xc09b
+[Vcpu::configure] Segment registers configured
+[Vcpu::configure] Setting up general registers...
+[WHP regs] BSP requested boot_ip=0x0000000001000000 entry_ip=0x0000000001000000 rsi_boot_params=0x0000000000007000
+[WHP regs] BSP base rflags=0x0000000000000002 rip=0x0000000001000000 rsp=0x0000000000008ff0 rbp=0x0000000000008ff0 rsi=0x0000000000007000
+[Vcpu::configure] General registers configured
+[Vcpu::configure] vCPU 0 configuration complete
+[create_vcpus_x86_64] vCPU 0 configured
+[create_vcpus_x86_64] vCPU 0 io_bus set
+[create_vcpus_x86_64] All 1 vCPUs created successfully
+[build_microvm] create_vcpus_x86_64 completed successfully
+[build_microvm] Starting vCPUs...
+[Vcpu::start_threaded] Starting vCPU 0 on thread
+[Vcpu::start_threaded] vCPU 0 thread spawned
+[build_microvm] vCPUs started
+[build_microvm] SUCCESS
+[build_microvm] About to return Vmm, vmm pointer: 0xe5ae4fd908
+[krun_start_enter] build_microvm succeeded, vmm pointer: 0xe5ae4ff120
+[krun_start_enter] build_microvm completed successfully
+[krun_start_enter] Starting vCPU threads...
+[vCPU 0] THREAD STARTED - entering run loop
+[vCPU 0] PRE-RUN state: CS sel=0x0010 attr=0xc09b  cr0=0x0000000060000011  efer=0x0000000000000100
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: MsrAccess
+[vCPU 0] EXIT from run(): MsrAccess
+[vCPU 0] Handling exit: MsrAccess
+[vCPU 0] MSR ACCESS: 0xc0010140 (write=false) - kernel is probing MSRs
+[vCPU 0] MSR read 0xc0010140 - returning 0
+[vCPU 0] MSR handling complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: MsrAccess
+[vCPU 0] EXIT from run(): MsrAccess
+[vCPU 0] Handling exit: MsrAccess
+[vCPU 0] MSR ACCESS: 0xc0010015 (write=false) - kernel is probing MSRs
+[vCPU 0] MSR read 0xc0010015 - returning 0
+[vCPU 0] MSR handling complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x80001000
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfc size 2 value 0x0
+[vCPU 0] IO port 0xcfc unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x61 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x61 size 1 value 0x1
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x43 size 1 value 0xb0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x42 size 1 value 0xff
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x42 size 1 value 0xff
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x42 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x42 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x42 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x42 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000f800
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfc size 4 value 0x0
+[vCPU 0] IO port 0xcfc unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000000a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000080a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000100a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000180a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000200a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000280a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000300a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000380a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000400a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000480a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000500a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000580a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000600a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000680a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000700a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000780a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000800a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000880a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000900a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000980a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000a00a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000a80a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000b00a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000b80a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000c00a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000c80a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000d00a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000d80a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000e00a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000e80a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000f00a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xcf8 size 4 value 0x8000f80a
+[vCPU 0] IO port 0xcf8 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0xcfe size 2 value 0x0
+[vCPU 0] IO port 0xcfe unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0xa1 size 1 value 0xff
+[vCPU 0] IO port 0xa1 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x21 size 1 value 0xfb
+[vCPU 0] IO port 0x21 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x21 size 1 value 0x0
+[vCPU 0] IO port 0x21 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x70 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x71 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x70 size 1 value 0xa
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x71 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x70 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x71 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x70 size 1 value 0x2
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x71 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x70 size 1 value 0x4
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x71 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x70 size 1 value 0x7
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x71 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x70 size 1 value 0x8
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x71 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x70 size 1 value 0x9
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x71 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x70 size 1 value 0xb
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x71 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x70 size 1 value 0xa
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x71 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x70 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO READ port 0x71 size 1 value 0x0
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x43 size 1 value 0x34
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x80 size 1 value 0x0
+[vCPU 0] IO port 0x80 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x40 size 1 value 0x9c
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x80 size 1 value 0x0
+[vCPU 0] IO port 0x80 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x40 size 1 value 0x2e
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: IoPortAccess
+[vCPU 0] EXIT from run(): IoPortAccess
+[vCPU 0] Handling exit: IoPortAccess
+[vCPU 0] IO PORT ACCESS - port=0xe5ae9fe9d0
+[vCPU 0] IO WRITE port 0x80 size 1 value 0x0
+[vCPU 0] IO port 0x80 unhandled, ignoring
+[vCPU 0] IO port emulation complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0
+[WhpVcpu::run] Exit reason: MsrAccess
+[vCPU 0] EXIT from run(): MsrAccess
+[vCPU 0] Handling exit: MsrAccess
+[vCPU 0] MSR ACCESS: 0x40000073 (write=true) - kernel is probing MSRs
+[vCPU 0] MSR write 0x40000073 - advancing RIP
+[vCPU 0] MSR handling complete
+[vCPU 0] Calling run()
+[vCPU 0] ENTERING run() - calling whp_vcpu.run()
+[WhpVcpu::run] Running vCPU 0

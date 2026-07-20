@@ -26,6 +26,7 @@ use std::mem::MaybeUninit;
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 
+use whp::WhpVcpu;
 use crate::x86_64::layout::{EBDA_START, FIRST_ADDR_PAST_32BITS, MMIO_MEM_START};
 #[cfg(feature = "tee")]
 use crate::x86_64::layout::{FIRMWARE_SIZE, FIRMWARE_START};
@@ -36,6 +37,7 @@ use arch_gen::x86::bootparam::{E820_RAM, boot_params};
 use vm_memory::Bytes;
 use vm_memory::{Address, ByteValued, GuestAddress, GuestMemoryMmap};
 use vmm_sys_util::align_upwards;
+
 
 #[cfg(all(not(feature = "tee"), target_os = "linux"))]
 use linux_loader::configurator::{BootConfigurator, BootParams, pvh::PvhBootConfigurator};
@@ -113,16 +115,18 @@ pub fn arch_memory_regions(
 
                 let (ram_last_addr, mut regions) = if let Some(kernel_load_addr) = kernel_load_addr
                 {
-                    if size < (kernel_load_addr + kernel_size as u64) as usize {
+                    let kernel_end =
+                        align_upwards!(kernel_load_addr + kernel_size as u64, page_size as u64);
+                    if size < kernel_end as usize {
                         panic!("Kernel doesn't fit in RAM");
                     }
 
-                    let ram_last_addr = kernel_load_addr + kernel_size as u64 + size as u64;
+                    let ram_last_addr = kernel_end + size as u64;
                     (
                         ram_last_addr,
                         vec![
                             (GuestAddress(0), kernel_load_addr as usize),
-                            (GuestAddress(kernel_load_addr + kernel_size as u64), size),
+                            (GuestAddress(kernel_end), size),
                         ],
                     )
                 } else {
@@ -154,11 +158,13 @@ pub fn arch_memory_regions(
                 let shm_start_addr = ((ram_last_addr / 0x4000_0000) + 1) * 0x4000_0000;
 
                 let mut regions = if let Some(kernel_load_addr) = kernel_load_addr {
+                    let kernel_end =
+                        align_upwards!(kernel_load_addr + kernel_size as u64, page_size as u64);
                     vec![
                         (GuestAddress(0), kernel_load_addr as usize),
                         (
-                            GuestAddress(kernel_load_addr + kernel_size as u64),
-                            (MMIO_MEM_START - (kernel_load_addr + kernel_size as u64)) as usize,
+                            GuestAddress(kernel_end),
+                            (MMIO_MEM_START - kernel_end) as usize,
                         ),
                         (GuestAddress(FIRST_ADDR_PAST_32BITS), remaining),
                     ]
@@ -471,9 +477,33 @@ fn configure_64bit_boot(
     }
 
     let zero_page_addr = GuestAddress(layout::ZERO_PAGE_START);
+    let (hdr_header, hdr_boot_flag, hdr_type_of_loader, hdr_cmd_line_ptr, e820_entries) = (
+        params.0.hdr.header,
+        params.0.hdr.boot_flag,
+        params.0.hdr.type_of_loader,
+        params.0.hdr.cmd_line_ptr,
+        params.0.e820_entries,
+    );
+    eprintln!(
+        "[configure_64bit_boot] writing boot_params at 0x{:x}: hdr.header=0x{:x} hdr.boot_flag=0x{:x} hdr.type_of_loader=0x{:x} hdr.cmd_line_ptr=0x{:x} e820_entries={}",
+        zero_page_addr.raw_value(),
+        hdr_header,
+        hdr_boot_flag,
+        hdr_type_of_loader,
+        hdr_cmd_line_ptr,
+        e820_entries,
+    );
     guest_mem
         .write_obj(params, zero_page_addr)
         .map_err(|_| Error::ZeroPageSetup)?;
+    let readback: BootParamsWrapper = guest_mem
+        .read_obj(zero_page_addr)
+        .map_err(|_| Error::ZeroPageSetup)?;
+    let (readback_header, readback_boot_flag) = (readback.0.hdr.header, readback.0.hdr.boot_flag);
+    eprintln!(
+        "[configure_64bit_boot] readback from guest memory: hdr.header=0x{:x} hdr.boot_flag=0x{:x}",
+        readback_header, readback_boot_flag,
+    );
 
     Ok(())
 }

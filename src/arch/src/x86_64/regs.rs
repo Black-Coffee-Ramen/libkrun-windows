@@ -47,6 +47,9 @@ pub enum Error {
     WritePDEAddress,
     /// Writing PML4 to RAM failed.
     WritePML4Address,
+    #[cfg(target_os = "windows")]
+    /// Writing the PVH `hvm_start_info` struct to RAM failed.
+    WritePvhStartInfo,
 }
 type Result<T> = std::result::Result<T, Error>;
 

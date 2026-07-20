@@ -54,7 +54,9 @@ use crate::device_manager::legacy::PortIODeviceManager;
 use crate::device_manager::mmio::MMIODeviceManager;
 #[cfg(target_os = "linux")]
 use crate::vstate::VcpuEvent;
-use crate::vstate::{Vcpu, VcpuHandle, VcpuResponse, Vm};
+use crate::vstate::{Vcpu, VcpuHandle, Vm};
+#[cfg(target_os = "linux")]
+use crate::vstate::VcpuResponse;
 
 use arch::{ArchMemoryInfo, InitrdConfig};
 #[cfg(target_os = "macos")]
@@ -219,6 +221,8 @@ pub struct Vmm {
     vm: Vm,
     exit_observers: Vec<Arc<Mutex<dyn VmmExitObserver>>>,
     exit_code: Arc<AtomicI32>,
+    #[cfg(target_os = "windows")]
+    pit_timer: Option<vstate::PitTimerHandle>,
 
     // Guest VM devices.
     mmio_device_manager: MMIODeviceManager,
@@ -285,6 +289,21 @@ impl Vmm {
     #[cfg(target_os = "windows")]
     pub fn resume_vcpus(&mut self) -> Result<()> {
         Ok(())
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn wait_for_vcpus(&self) {
+        for handle in &self.vcpus_handles {
+            let _ = handle.response_receiver().recv();
+        }
+    }
+
+    /// Starts the background PIT/IRQ0 timer thread targeting the BSP. Early Linux boot
+    /// code busy-waits on this tick before the LAPIC timer takes over; call this once
+    /// vCPUs are running.
+    #[cfg(target_os = "windows")]
+    pub fn start_pit_timer(&mut self) {
+        self.pit_timer = Some(self.vm.start_pit_timer(0));
     }
 
     /// Configures the system for boot.

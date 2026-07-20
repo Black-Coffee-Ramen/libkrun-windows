@@ -10,6 +10,10 @@ pub struct KernelBundle {
     pub guest_addr: u64,
     pub entry_addr: u64,
     pub size: usize,
+    /// True when `entry_addr` is a PVH entry point (e.g. Linux's `pvh_start_xen`),
+    /// which expects EBX to hold the physical address of a `hvm_start_info` struct
+    /// instead of the legacy `boot_params` convention.
+    pub pvh: bool,
 }
 
 /// Structure used to specify the parameters for the `libkrunfw` kernel bundle.

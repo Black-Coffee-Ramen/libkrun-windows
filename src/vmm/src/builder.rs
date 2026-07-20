@@ -255,6 +255,12 @@ pub enum StartMicrovmError {
     ShmHostAddr(vm_memory::GuestMemoryError),
     /// The TEE specified is not supported.
     InvalidTee,
+    /// Failed to create Vm.
+    VmCreate,
+    /// Failed to initialize memory.
+    MemoryInit,
+    /// Failed to create Vcpu.
+    VcpuCreate,
 }
 
 /// It's convenient to automatically convert `kernel::cmdline::Error`s
@@ -548,6 +554,9 @@ impl Display for StartMicrovmError {
             InvalidTee => {
                 write!(f, "TEE selected is not currently supported")
             }
+            VmCreate => write!(f, "Failed to create Vm"),
+            MemoryInit => write!(f, "Failed to initialize memory"),
+            VcpuCreate => write!(f, "Failed to create Vcpu"),
         }
     }
 }
@@ -606,7 +615,10 @@ pub fn build_microvm(
     _shutdown_efd: Option<EventFd>,
     _sender: Sender<WorkerMessage>,
 ) -> std::result::Result<Arc<Mutex<Vmm>>, StartMicrovmError> {
+    eprintln!("[build_microvm] ENTERED");
+    
     let payload = choose_payload(vm_resources)?;
+    eprintln!("[build_microvm] Payload chosen");
 
     let (guest_memory, arch_memory_info, mut _shm_manager, payload_config) = create_guest_memory(
         vm_resources
@@ -616,8 +628,10 @@ pub fn build_microvm(
         vm_resources,
         &payload,
     )?;
+    eprintln!("[build_microvm] guest_memory created");
 
     let vcpu_config = vm_resources.vcpu_config();
+    eprintln!("[build_microvm] vcpu_config: vcpu_count={}", vcpu_config.vcpu_count);
 
     // Clone the command-line so that a failed boot doesn't pollute the original.
     #[allow(unused_mut)]
@@ -656,6 +670,7 @@ pub fn build_microvm(
     #[cfg(all(not(feature = "tee"), target_os = "windows"))]
     #[allow(unused_mut)]
     let mut vm = setup_vm_windows(&guest_memory, vm_resources)?;
+    eprintln!("[build_microvm] VM setup complete");
 
     #[cfg(feature = "tee")]
     let (_kvm, vm) = {
@@ -799,7 +814,24 @@ pub fn build_microvm(
     }
 
     #[cfg(windows)]
-    for s in &vm_resources.serial_consoles {
+    eprintln!("[build_microvm] Setting up serial consoles...");
+
+    #[cfg(windows)]
+    let default_serial_console;
+
+    #[cfg(windows)]
+    let serial_consoles = if vm_resources.serial_consoles.is_empty() {
+        default_serial_console = crate::resources::SerialConsoleConfig {
+            input_handle: SendHandle::new(unsafe { GetStdHandle(STD_INPUT_HANDLE) }),
+            output_handle: SendHandle::new(unsafe { GetStdHandle(STD_ERROR_HANDLE) }),
+        };
+        std::slice::from_ref(&default_serial_console)
+    } else {
+        vm_resources.serial_consoles.as_slice()
+    };
+
+    #[cfg(windows)]
+    for s in serial_consoles {
         let input: Option<Box<dyn devices::legacy::ReadableFd + Send>> =
             if is_valid_handle(s.input_handle.as_raw_handle()) {
                 if unsafe {
@@ -826,9 +858,15 @@ pub fn build_microvm(
         serial_devices.push(setup_serial_device(event_manager, input, output)?);
     }
 
+    #[cfg(windows)]
+    eprintln!("[build_microvm] Serial consoles set up, count={}", serial_devices.len());
+
     let exit_evt = EventFd::new(utils::eventfd::EFD_NONBLOCK)
         .map_err(Error::EventFd)
         .map_err(StartMicrovmError::Internal)?;
+
+    #[cfg(windows)]
+    eprintln!("[build_microvm] exit_evt created, creating PortIODeviceManager...");
 
     #[cfg(target_arch = "x86_64")]
     // Safe to unwrap 'serial_device' as it's always 'Some' on x86_64.
@@ -847,6 +885,9 @@ pub fn build_microvm(
     .map_err(Error::CreateLegacyDevice)
     .map_err(StartMicrovmError::Internal)?;
 
+    #[cfg(windows)]
+    eprintln!("[build_microvm] PortIODeviceManager created, creating MMIODeviceManager...");
+
     // Instantiate the MMIO device manager.
     // 'mmio_base' address has to be an address which is protected by the kernel
     // and is architectural specific.
@@ -855,6 +896,9 @@ pub fn build_microvm(
         &mut (arch::MMIO_MEM_START.clone()),
         (arch::IRQ_BASE, arch::IRQ_MAX),
     );
+
+    #[cfg(windows)]
+    eprintln!("[build_microvm] MMIODeviceManager created");
 
     #[cfg(target_os = "macos")]
     let vcpu_list = {
@@ -866,11 +910,17 @@ pub fn build_microvm(
     let intc: IrqChip;
     // For x86_64 we need to create the interrupt controller before calling `KVM_CREATE_VCPUS`
     // while on aarch64 we need to do it the other way around.
+    
+
+    //new
+
     #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     {
+        eprintln!("[build_microvm] Setting up Windows x86_64 VM...");
         intc = Arc::new(Mutex::new(IrqChipDevice::new(Box::new(WhpIoapic::new(
             vm.whp_vm(),
         )))));
+        eprintln!("[build_microvm] IrqChip created");
 
         attach_legacy_devices(
             &vm,
@@ -879,9 +929,12 @@ pub fn build_microvm(
             &mut mmio_device_manager,
             Some(intc.clone()),
         )?;
+        eprintln!("[build_microvm] Legacy devices attached");
 
         let kernel_boot = vm_resources.firmware_config.is_none() && !cfg!(feature = "tee");
+        eprintln!("[build_microvm] kernel_boot={}", kernel_boot);
 
+        eprintln!("[build_microvm] Calling create_vcpus_x86_64...");
         vcpus = create_vcpus_x86_64(
             &vm,
             &vcpu_config,
@@ -895,6 +948,7 @@ pub fn build_microvm(
             _sender,
         )
         .map_err(StartMicrovmError::Internal)?;
+        eprintln!("[build_microvm] create_vcpus_x86_64 completed successfully");
     }
 
     #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
@@ -1055,6 +1109,8 @@ pub fn build_microvm(
         mmio_device_manager,
         #[cfg(target_arch = "x86_64")]
         pio_device_manager,
+        #[cfg(target_os = "windows")]
+        pit_timer: None,
     };
 
     // Set raw mode for FDs that are connected to legacy serial devices.
@@ -1223,8 +1279,11 @@ pub fn build_microvm(
         vcpu.set_io_bus(vmm.pio_device_manager.io_bus.clone());
     }
 
+    
+    eprintln!("[build_microvm] Starting vCPUs...");
     vmm.start_vcpus(vcpus)
         .map_err(StartMicrovmError::Internal)?;
+    eprintln!("[build_microvm] vCPUs started");
 
     // Clippy thinks we don't need Arc<Mutex<...
     // but we don't want to change the event_manager interface
@@ -1235,9 +1294,10 @@ pub fn build_microvm(
         .add_subscriber(vmm.clone())
         .map_err(StartMicrovmError::RegisterEvent)?;
 
+    eprintln!("[build_microvm] SUCCESS");
+    eprintln!("[build_microvm] About to return Vmm, vmm pointer: {:p}", &vmm);
     Ok(vmm)
 }
-
 fn load_external_kernel(
     guest_mem: &GuestMemoryMmap,
     arch_mem_info: &ArchMemoryInfo,
@@ -1450,13 +1510,14 @@ fn load_payload(
         }
         #[cfg(all(target_arch = "x86_64", not(feature = "tee")))]
         Payload::KernelMmap => {
-            let (kernel_entry_addr, kernel_host_addr, kernel_guest_addr, kernel_size) =
+            let (kernel_entry_addr, kernel_host_addr, kernel_guest_addr, kernel_size, kernel_pvh) =
                 if let Some(kernel_bundle) = &_vm_resources.kernel_bundle {
                     (
                         kernel_bundle.entry_addr,
                         kernel_bundle.host_addr,
                         kernel_bundle.guest_addr,
                         kernel_bundle.size,
+                        kernel_bundle.pvh,
                     )
                 } else {
                     return Err(StartMicrovmError::MissingKernelConfig);
@@ -1538,7 +1599,9 @@ fn load_payload(
                 }
                 #[cfg(target_os = "windows")]
                 {
-                    let region = MmapRegion::new(kernel_size)
+                    let kernel_region_size =
+                        (kernel_size + arch::PAGE_SIZE - 1) & !(arch::PAGE_SIZE - 1);
+                    let region = MmapRegion::new(kernel_region_size)
                         .map_err(StartMicrovmError::InvalidKernelBundle)?;
                     let kernel_data = unsafe {
                         std::slice::from_raw_parts(kernel_host_addr as *const u8, kernel_size)
@@ -1568,7 +1631,7 @@ fn load_payload(
                 entry_addr: GuestAddress(kernel_entry_addr),
                 initrd_config: None,
                 kernel_cmdline: None,
-                pvh: false,
+                pvh: kernel_pvh,
             })
         }
         Payload::ExternalKernel(external_kernel) => {
@@ -1918,12 +1981,23 @@ pub(crate) fn setup_vm_windows(
     guest_memory: &GuestMemoryMmap,
     vm_resources: &VmResources,
 ) -> std::result::Result<Vm, StartMicrovmError> {
+    eprintln!("[setup_vm_windows] ENTERED");
+    
+    let vm_config = vm_resources.vm_config();
+    eprintln!("[setup_vm_windows] vm_config: mem_size_mib={:?}, vcpu_count={:?}", 
+              vm_config.mem_size_mib, vm_config.vcpu_count);
+    
     let mut vm = vstate::Vm::new(vm_resources.vm_config())
         .map_err(Error::Vm)
         .map_err(StartMicrovmError::Internal)?;
+    eprintln!("[setup_vm_windows] Vm created");
+    
+    eprintln!("[setup_vm_windows] Calling memory_init with guest_memory...");
     vm.memory_init(guest_memory)
         .map_err(Error::Vm)
         .map_err(StartMicrovmError::Internal)?;
+    eprintln!("[setup_vm_windows] memory_init succeeded");
+    
     Ok(vm)
 }
 
@@ -2111,20 +2185,32 @@ fn create_vcpus_x86_64(
     vm: &Vm,
     vcpu_config: &VcpuConfig,
     _guest_mem: &GuestMemoryMmap,
-    _entry_addr: GuestAddress,
+    entry_addr: GuestAddress,
     io_bus: &devices::Bus,
     _exit_evt: &EventFd,
     _kernel_boot: bool,
-    _pvh: bool,
+    pvh: bool,
     #[cfg(feature = "tee")] _pm_sender: Sender<WorkerMessage>,
 ) -> super::Result<Vec<Vcpu>> {
+    eprintln!("[create_vcpus_x86_64] ENTERED, vcpu_count={}", vcpu_config.vcpu_count);
+
     let mut vcpus = Vec::with_capacity(vcpu_config.vcpu_count as usize);
     for cpu_index in 0..vcpu_config.vcpu_count {
+        eprintln!("[create_vcpus_x86_64] Creating vCPU {}", cpu_index);
+
         let mut vcpu = vm.create_vcpu(cpu_index.into()).map_err(Error::Vcpu)?;
-        vcpu.configure(vcpu_config).map_err(Error::Vcpu)?;
+        eprintln!("[create_vcpus_x86_64] vCPU {} created, now configuring", cpu_index);
+
+        vcpu.configure(vcpu_config, entry_addr.raw_value(), pvh)
+            .map_err(Error::Vcpu)?;
+        eprintln!("[create_vcpus_x86_64] vCPU {} configured", cpu_index);
+        
         vcpu.set_io_bus(io_bus.clone());
+        eprintln!("[create_vcpus_x86_64] vCPU {} io_bus set", cpu_index);
+        
         vcpus.push(vcpu);
     }
+    eprintln!("[create_vcpus_x86_64] All {} vCPUs created successfully", vcpu_config.vcpu_count);
     Ok(vcpus)
 }
 
@@ -2894,6 +2980,7 @@ pub mod tests {
             guest_addr: 0x1000,
             entry_addr: 0x1000,
             size: 0x1000,
+            pvh: false,
         });
 
         create_guest_memory(mem_size_mib, &vm_resources, &Payload::Empty)
