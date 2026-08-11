@@ -141,7 +141,9 @@ impl BlockWorker {
 
     fn process_queue_event(&mut self) {
         if let Err(e) = self.device_queue.event.read() {
-            error!("Failed to get queue event: {e:?}");
+            if e.kind() != io::ErrorKind::WouldBlock {
+                error!("Failed to get queue event: {e:?}");
+            }
         } else {
             self.process_virtio_queues();
         }

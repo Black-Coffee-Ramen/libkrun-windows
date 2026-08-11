@@ -20,3 +20,5 @@ test-prefix
 /freebsd-sysroot
 alpine-netboot.tar.gz
 boot/modloop-lts
+/alpine/*
+!/alpine/build_rootfs_full.sh

@@ -18,6 +18,9 @@ pub enum KernelFormat {
     ImageGz,
     // ELF image compressed with ZSTD, embedded into an Image file.
     ImageZstd,
+    // Standard x86 bzImage (self-decompressing protected-mode kernel),
+    // as shipped by Linux distributions (vmlinuz).
+    BzImage,
 }
 
 /// Data structure holding the attributes read from the `libkrunfw` kernel config.

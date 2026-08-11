@@ -17,11 +17,13 @@ use std::os::fd::AsRawFd;
 #[cfg(unix)]
 use std::os::fd::{BorrowedFd, FromRawFd};
 #[cfg(windows)]
-use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle};
+use std::os::windows::io::{BorrowedHandle, FromRawHandle};
 #[cfg(windows)]
 use std::path::PathBuf;
 use std::sync::atomic::AtomicI32;
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "windows")]
+use std::thread;
 #[cfg(windows)]
 use utils::windows::SendHandle;
 #[cfg(windows)]
@@ -108,7 +110,7 @@ use krun_display::IntoDisplayBackend;
 use kvm_bindings::KVM_MAX_CPUID_ENTRIES;
 #[cfg(unix)]
 use libc::{STDERR_FILENO, STDIN_FILENO, STDOUT_FILENO};
-#[cfg(all(target_arch = "x86_64", unix))]
+#[cfg(target_arch = "x86_64")]
 use linux_loader::loader::{self, KernelLoader};
 #[cfg(unix)]
 use nix::unistd::isatty;
@@ -147,7 +149,6 @@ pub enum StartMicrovmError {
     /// Cannot open the file containing the kernel code.
     ElfOpenKernel(io::Error),
     /// Cannot load the kernel into the VM.
-    #[cfg(unix)]
     ElfLoadKernel(linux_loader::loader::Error),
     /// The firmware can't be loaded into the provided memory address.
     FirmwareInvalidAddress(vm_memory::GuestMemoryError),
@@ -160,7 +161,6 @@ pub enum StartMicrovmError {
     /// Cannot find compressed kernel in file.
     ImageBz2Invalid,
     /// Cannot load the kernel from the uncompressed ELF data.
-    #[cfg(unix)]
     ImageBz2LoadKernel(linux_loader::loader::Error),
     /// Cannot open the file containing the kernel code.
     ImageBz2OpenKernel(io::Error),
@@ -169,7 +169,6 @@ pub enum StartMicrovmError {
     /// Cannot find compressed kernel in file.
     ImageGzInvalid,
     /// Cannot load the kernel from the uncompressed ELF data.
-    #[cfg(unix)]
     ImageGzLoadKernel(linux_loader::loader::Error),
     /// Cannot open the file containing the kernel code.
     ImageGzOpenKernel(io::Error),
@@ -178,10 +177,15 @@ pub enum StartMicrovmError {
     /// Cannot find compressed kernel in file.
     ImageZstdInvalid,
     /// Cannot load the kernel from the uncompressed ELF data.
-    #[cfg(unix)]
     ImageZstdLoadKernel(linux_loader::loader::Error),
     /// Cannot open the file containing the kernel code.
     ImageZstdOpenKernel(io::Error),
+    /// Cannot open the file containing the bzImage kernel.
+    BzImageOpenKernel(io::Error),
+    /// Cannot load the bzImage kernel into the VM.
+    BzImageLoadKernel(linux_loader::loader::Error),
+    /// The bzImage kernel header is truncated or invalid.
+    BzImageInvalidHeader,
     /// Cannot load initrd due to an invalid memory configuration.
     InitrdLoad,
     /// Cannot load initrd due to an invalid image.
@@ -290,7 +294,6 @@ impl Display for StartMicrovmError {
             ElfOpenKernel(ref err) => {
                 write!(f, "Cannot open the file containing the kernel code: {err}")
             }
-            #[cfg(unix)]
             ElfLoadKernel(ref err) => {
                 write!(f, "Cannot load the kernel into the VM: {err}")
             }
@@ -315,7 +318,6 @@ impl Display for StartMicrovmError {
             ImageBz2Invalid => {
                 write!(f, "Cannot find compressed kernel in file.")
             }
-            #[cfg(unix)]
             ImageBz2LoadKernel(ref err) => {
                 write!(
                     f,
@@ -331,7 +333,6 @@ impl Display for StartMicrovmError {
             ImageGzInvalid => {
                 write!(f, "Cannot find compressed kernel in file.")
             }
-            #[cfg(unix)]
             ImageGzLoadKernel(ref err) => {
                 write!(
                     f,
@@ -347,7 +348,6 @@ impl Display for StartMicrovmError {
             ImageZstdInvalid => {
                 write!(f, "Cannot find compressed kernel in file.")
             }
-            #[cfg(unix)]
             ImageZstdLoadKernel(ref err) => {
                 write!(
                     f,
@@ -356,6 +356,15 @@ impl Display for StartMicrovmError {
             }
             ImageZstdOpenKernel(ref err) => {
                 write!(f, "Cannot open the file containing the kernel code. {err}")
+            }
+            BzImageOpenKernel(ref err) => {
+                write!(f, "Cannot open the file containing the bzImage kernel. {err}")
+            }
+            BzImageLoadKernel(ref err) => {
+                write!(f, "Cannot load the bzImage kernel into the VM: {err}")
+            }
+            BzImageInvalidHeader => {
+                write!(f, "The bzImage kernel header is truncated or invalid.")
             }
             InitrdLoad => write!(
                 f,
@@ -615,10 +624,7 @@ pub fn build_microvm(
     _shutdown_efd: Option<EventFd>,
     _sender: Sender<WorkerMessage>,
 ) -> std::result::Result<Arc<Mutex<Vmm>>, StartMicrovmError> {
-    eprintln!("[build_microvm] ENTERED");
-    
     let payload = choose_payload(vm_resources)?;
-    eprintln!("[build_microvm] Payload chosen");
 
     let (guest_memory, arch_memory_info, mut _shm_manager, payload_config) = create_guest_memory(
         vm_resources
@@ -628,10 +634,8 @@ pub fn build_microvm(
         vm_resources,
         &payload,
     )?;
-    eprintln!("[build_microvm] guest_memory created");
 
     let vcpu_config = vm_resources.vcpu_config();
-    eprintln!("[build_microvm] vcpu_config: vcpu_count={}", vcpu_config.vcpu_count);
 
     // Clone the command-line so that a failed boot doesn't pollute the original.
     #[allow(unused_mut)]
@@ -670,7 +674,6 @@ pub fn build_microvm(
     #[cfg(all(not(feature = "tee"), target_os = "windows"))]
     #[allow(unused_mut)]
     let mut vm = setup_vm_windows(&guest_memory, vm_resources)?;
-    eprintln!("[build_microvm] VM setup complete");
 
     #[cfg(feature = "tee")]
     let (_kvm, vm) = {
@@ -814,9 +817,6 @@ pub fn build_microvm(
     }
 
     #[cfg(windows)]
-    eprintln!("[build_microvm] Setting up serial consoles...");
-
-    #[cfg(windows)]
     let default_serial_console;
 
     #[cfg(windows)]
@@ -832,11 +832,12 @@ pub fn build_microvm(
 
     #[cfg(windows)]
     for s in serial_consoles {
+        let input_handle_valid = is_valid_handle(s.input_handle.as_raw_handle());
+        let input_is_terminal = input_handle_valid
+            && unsafe { BorrowedHandle::borrow_raw(s.input_handle.as_raw_handle()).is_terminal() };
         let input: Option<Box<dyn devices::legacy::ReadableFd + Send>> =
-            if is_valid_handle(s.input_handle.as_raw_handle()) {
-                if unsafe {
-                    BorrowedHandle::borrow_raw(s.input_handle.as_raw_handle()).is_terminal()
-                } {
+            if input_handle_valid {
+                if input_is_terminal {
                     serial_ttys.push(s.input_handle);
                 }
                 Some(Box::new(unsafe {
@@ -858,15 +859,9 @@ pub fn build_microvm(
         serial_devices.push(setup_serial_device(event_manager, input, output)?);
     }
 
-    #[cfg(windows)]
-    eprintln!("[build_microvm] Serial consoles set up, count={}", serial_devices.len());
-
     let exit_evt = EventFd::new(utils::eventfd::EFD_NONBLOCK)
         .map_err(Error::EventFd)
         .map_err(StartMicrovmError::Internal)?;
-
-    #[cfg(windows)]
-    eprintln!("[build_microvm] exit_evt created, creating PortIODeviceManager...");
 
     #[cfg(target_arch = "x86_64")]
     // Safe to unwrap 'serial_device' as it's always 'Some' on x86_64.
@@ -885,9 +880,6 @@ pub fn build_microvm(
     .map_err(Error::CreateLegacyDevice)
     .map_err(StartMicrovmError::Internal)?;
 
-    #[cfg(windows)]
-    eprintln!("[build_microvm] PortIODeviceManager created, creating MMIODeviceManager...");
-
     // Instantiate the MMIO device manager.
     // 'mmio_base' address has to be an address which is protected by the kernel
     // and is architectural specific.
@@ -896,9 +888,6 @@ pub fn build_microvm(
         &mut (arch::MMIO_MEM_START.clone()),
         (arch::IRQ_BASE, arch::IRQ_MAX),
     );
-
-    #[cfg(windows)]
-    eprintln!("[build_microvm] MMIODeviceManager created");
 
     #[cfg(target_os = "macos")]
     let vcpu_list = {
@@ -910,17 +899,12 @@ pub fn build_microvm(
     let intc: IrqChip;
     // For x86_64 we need to create the interrupt controller before calling `KVM_CREATE_VCPUS`
     // while on aarch64 we need to do it the other way around.
-    
-
-    //new
 
     #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     {
-        eprintln!("[build_microvm] Setting up Windows x86_64 VM...");
         intc = Arc::new(Mutex::new(IrqChipDevice::new(Box::new(WhpIoapic::new(
             vm.whp_vm(),
         )))));
-        eprintln!("[build_microvm] IrqChip created");
 
         attach_legacy_devices(
             &vm,
@@ -929,12 +913,9 @@ pub fn build_microvm(
             &mut mmio_device_manager,
             Some(intc.clone()),
         )?;
-        eprintln!("[build_microvm] Legacy devices attached");
 
         let kernel_boot = vm_resources.firmware_config.is_none() && !cfg!(feature = "tee");
-        eprintln!("[build_microvm] kernel_boot={}", kernel_boot);
 
-        eprintln!("[build_microvm] Calling create_vcpus_x86_64...");
         vcpus = create_vcpus_x86_64(
             &vm,
             &vcpu_config,
@@ -948,7 +929,6 @@ pub fn build_microvm(
             _sender,
         )
         .map_err(StartMicrovmError::Internal)?;
-        eprintln!("[build_microvm] create_vcpus_x86_64 completed successfully");
     }
 
     #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
@@ -1111,6 +1091,8 @@ pub fn build_microvm(
         pio_device_manager,
         #[cfg(target_os = "windows")]
         pit_timer: None,
+        #[cfg(target_os = "windows")]
+        intc: Some(intc.clone()),
     };
 
     // Set raw mode for FDs that are connected to legacy serial devices.
@@ -1236,6 +1218,7 @@ pub fn build_microvm(
         &payload_config.initrd_config,
         &vm_resources.smbios_oem_strings,
         payload_config.pvh,
+        payload_config.bzimage_header.as_deref(),
     )
     .map_err(StartMicrovmError::Internal)?;
 
@@ -1279,11 +1262,8 @@ pub fn build_microvm(
         vcpu.set_io_bus(vmm.pio_device_manager.io_bus.clone());
     }
 
-    
-    eprintln!("[build_microvm] Starting vCPUs...");
     vmm.start_vcpus(vcpus)
         .map_err(StartMicrovmError::Internal)?;
-    eprintln!("[build_microvm] vCPUs started");
 
     // Clippy thinks we don't need Arc<Mutex<...
     // but we don't want to change the event_manager interface
@@ -1294,8 +1274,6 @@ pub fn build_microvm(
         .add_subscriber(vmm.clone())
         .map_err(StartMicrovmError::RegisterEvent)?;
 
-    eprintln!("[build_microvm] SUCCESS");
-    eprintln!("[build_microvm] About to return Vmm, vmm pointer: {:p}", &vmm);
     Ok(vmm)
 }
 fn load_external_kernel(
@@ -1303,11 +1281,19 @@ fn load_external_kernel(
     arch_mem_info: &ArchMemoryInfo,
     external_kernel: &ExternalKernel,
 ) -> std::result::Result<
-    (GuestAddress, Option<InitrdConfig>, Option<String>, bool),
+    (
+        GuestAddress,
+        Option<InitrdConfig>,
+        Option<String>,
+        bool,
+        Option<Vec<u8>>,
+    ),
     StartMicrovmError,
 > {
     #[allow(unused_mut)]
     let mut pvh = false;
+    #[allow(unused_mut)]
+    let mut bzimage_header: Option<Vec<u8>> = None;
     let entry_addr: GuestAddress = match external_kernel.format {
         // Raw images are treated as bundled kernels on x86_64
         #[cfg(target_arch = "x86_64")]
@@ -1319,15 +1305,42 @@ fn load_external_kernel(
             guest_mem.write(&data, GuestAddress(0x8000_0000)).unwrap();
             GuestAddress(0x8000_0000)
         }
-        #[cfg(all(target_arch = "x86_64", unix))]
+        #[cfg(target_arch = "x86_64")]
+        KernelFormat::BzImage => {
+            const SETUP_HEADER_OFFSET: usize = 0x1f1;
+            const SETUP_HEADER_SIZE: usize = 119;
+
+            let data: Vec<u8> = std::fs::read(external_kernel.path.clone())
+                .map_err(StartMicrovmError::BzImageOpenKernel)?;
+            if data.len() < SETUP_HEADER_OFFSET + SETUP_HEADER_SIZE {
+                return Err(StartMicrovmError::BzImageInvalidHeader);
+            }
+
+            let load_result = loader::bzimage::BzImage::load(
+                guest_mem,
+                None,
+                &mut std::io::Cursor::new(&data),
+                None,
+            )
+            .map_err(StartMicrovmError::BzImageLoadKernel)?;
+
+            bzimage_header = Some(
+                data[SETUP_HEADER_OFFSET..SETUP_HEADER_OFFSET + SETUP_HEADER_SIZE].to_vec(),
+            );
+
+            load_result.kernel_load
+        }
+        #[cfg(target_arch = "x86_64")]
         KernelFormat::Elf => {
-            let mut file = File::options()
-                .read(true)
-                .write(false)
-                .open(external_kernel.path.clone())
+            // `loader::Elf::load` requires `ReadVolatile`, which vm-memory only
+            // implements for `File` behind its Unix-only "rawfd" feature (disabled here,
+            // see the workspace-level vm-memory patch). Reading into a `Cursor` sidesteps
+            // that: `Cursor<T>` has a platform-independent `ReadVolatile` impl.
+            let data: Vec<u8> = std::fs::read(external_kernel.path.clone())
                 .map_err(StartMicrovmError::ElfOpenKernel)?;
-            let load_result = loader::Elf::load(guest_mem, None, &mut file, None)
-                .map_err(StartMicrovmError::ElfLoadKernel)?;
+            let load_result =
+                loader::Elf::load(guest_mem, None, &mut std::io::Cursor::new(data), None)
+                    .map_err(StartMicrovmError::ElfLoadKernel)?;
             match load_result.pvh_boot_cap {
                 loader::PvhBootCapability::PvhEntryPresent(guest_address) => {
                     pvh = true;
@@ -1358,7 +1371,7 @@ fn load_external_kernel(
                 return Err(StartMicrovmError::PeGzInvalid);
             }
         }
-        #[cfg(all(target_arch = "x86_64", unix))]
+        #[cfg(target_arch = "x86_64")]
         KernelFormat::ImageBz2 => {
             let data: Vec<u8> = std::fs::read(external_kernel.path.clone())
                 .map_err(StartMicrovmError::ImageBz2OpenKernel)?;
@@ -1384,7 +1397,7 @@ fn load_external_kernel(
                 return Err(StartMicrovmError::ImageBz2Invalid);
             }
         }
-        #[cfg(all(target_arch = "x86_64", unix))]
+        #[cfg(target_arch = "x86_64")]
         KernelFormat::ImageGz => {
             let data: Vec<u8> = std::fs::read(external_kernel.path.clone())
                 .map_err(StartMicrovmError::ImageGzOpenKernel)?;
@@ -1410,7 +1423,7 @@ fn load_external_kernel(
                 return Err(StartMicrovmError::ImageGzInvalid);
             }
         }
-        #[cfg(all(target_arch = "x86_64", unix))]
+        #[cfg(target_arch = "x86_64")]
         KernelFormat::ImageZstd => {
             let data: Vec<u8> = std::fs::read(external_kernel.path.clone())
                 .map_err(StartMicrovmError::ImageZstdOpenKernel)?;
@@ -1457,6 +1470,7 @@ fn load_external_kernel(
         initrd_config,
         external_kernel.cmdline.clone(),
         pvh,
+        bzimage_header,
     ))
 }
 
@@ -1466,6 +1480,7 @@ struct LoadedPayload {
     initrd_config: Option<InitrdConfig>,
     kernel_cmdline: Option<String>,
     pvh: bool,
+    bzimage_header: Option<Vec<u8>>,
 }
 
 fn load_payload(
@@ -1506,6 +1521,7 @@ fn load_payload(
                 initrd_config: None,
                 kernel_cmdline: None,
                 pvh: false,
+                bzimage_header: None,
             })
         }
         #[cfg(all(target_arch = "x86_64", not(feature = "tee")))]
@@ -1632,10 +1648,11 @@ fn load_payload(
                 initrd_config: None,
                 kernel_cmdline: None,
                 pvh: kernel_pvh,
+                bzimage_header: None,
             })
         }
         Payload::ExternalKernel(external_kernel) => {
-            let (entry_addr, initrd_config, cmdline, pvh) =
+            let (entry_addr, initrd_config, cmdline, pvh, bzimage_header) =
                 load_external_kernel(&guest_mem, _arch_mem_info, external_kernel)?;
             Ok(LoadedPayload {
                 guest_mem,
@@ -1643,6 +1660,7 @@ fn load_payload(
                 initrd_config,
                 kernel_cmdline: cmdline,
                 pvh,
+                bzimage_header,
             })
         }
         #[cfg(test)]
@@ -1652,6 +1670,7 @@ fn load_payload(
             initrd_config: None,
             kernel_cmdline: None,
             pvh: false,
+            bzimage_header: None,
         }),
         #[cfg(feature = "tee")]
         Payload::Tee => {
@@ -1706,6 +1725,7 @@ fn load_payload(
                 initrd_config: Some(initrd_config),
                 kernel_cmdline: None,
                 pvh: false,
+                bzimage_header: None,
             })
         }
         Payload::Firmware => Ok(LoadedPayload {
@@ -1714,6 +1734,7 @@ fn load_payload(
             initrd_config: None,
             kernel_cmdline: None,
             pvh: false,
+            bzimage_header: None,
         }),
     }
 }
@@ -1723,6 +1744,7 @@ pub struct PayloadConfig {
     initrd_config: Option<InitrdConfig>,
     kernel_cmdline: Option<String>,
     pvh: bool,
+    bzimage_header: Option<Vec<u8>>,
 }
 
 pub fn create_guest_memory(
@@ -1873,6 +1895,7 @@ pub fn create_guest_memory(
         initrd_config,
         kernel_cmdline: cmdline,
         pvh,
+        bzimage_header,
     } = load_payload(vm_resources, guest_mem, &arch_mem_info, payload)?;
 
     // Only write firmware if data exists AND this isn't an ExternalKernel payload
@@ -1890,6 +1913,7 @@ pub fn create_guest_memory(
         initrd_config,
         kernel_cmdline: cmdline.clone(),
         pvh,
+        bzimage_header,
     };
 
     Ok((guest_mem, arch_mem_info, shm_manager, payload_config))
@@ -1981,23 +2005,14 @@ pub(crate) fn setup_vm_windows(
     guest_memory: &GuestMemoryMmap,
     vm_resources: &VmResources,
 ) -> std::result::Result<Vm, StartMicrovmError> {
-    eprintln!("[setup_vm_windows] ENTERED");
-    
-    let vm_config = vm_resources.vm_config();
-    eprintln!("[setup_vm_windows] vm_config: mem_size_mib={:?}, vcpu_count={:?}", 
-              vm_config.mem_size_mib, vm_config.vcpu_count);
-    
     let mut vm = vstate::Vm::new(vm_resources.vm_config())
         .map_err(Error::Vm)
         .map_err(StartMicrovmError::Internal)?;
-    eprintln!("[setup_vm_windows] Vm created");
-    
-    eprintln!("[setup_vm_windows] Calling memory_init with guest_memory...");
+
     vm.memory_init(guest_memory)
         .map_err(Error::Vm)
         .map_err(StartMicrovmError::Internal)?;
-    eprintln!("[setup_vm_windows] memory_init succeeded");
-    
+
     Ok(vm)
 }
 
@@ -2012,13 +2027,15 @@ pub fn setup_serial_device(
         .map_err(StartMicrovmError::Internal)?;
     let has_input = input.is_some();
     let serial = Arc::new(Mutex::new(Serial::new(interrupt_evt, out, input)));
-    if has_input && let Err(e) = event_manager.add_subscriber(serial.clone()) {
-        // TODO: We just log this message, and immediately return Ok, instead of returning the
-        // actual error because this operation always fails with EPERM when adding a fd which
-        // has been redirected to /dev/null via dup2 (this may happen inside the jailer).
-        // Find a better solution to this (and think about the state of the serial device
-        // while we're at it).
-        warn!("Could not add serial input event to epoll: {e:?}");
+    if has_input {
+        if let Err(e) = event_manager.add_subscriber(serial.clone()) {
+            // TODO: We just log this message, and immediately return Ok, instead of returning the
+            // actual error because this operation always fails with EPERM when adding a fd which
+            // has been redirected to /dev/null via dup2 (this may happen inside the jailer).
+            // Find a better solution to this (and think about the state of the serial device
+            // while we're at it).
+            warn!("Could not add serial input event to epoll: {e:?}");
+        }
     }
     Ok(serial)
 }
@@ -2129,16 +2146,70 @@ fn attach_legacy_devices(
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+/// Bridges a device's "raise my interrupt" eventfd to an actual WHP interrupt
+/// injection, via the IOAPIC's `set_irq`. On Linux/KVM this bridging happens
+/// in-kernel for free (`register_irqfd`); WHP has no equivalent primitive, so
+/// without this the eventfd gets signaled and nothing ever observes it — the
+/// device's IRQ line is permanently disconnected. Runs for the process
+/// lifetime; there's no cancellation since the only way to unblock the
+/// underlying `WaitForSingleObject` is to signal the same event.
+#[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+fn spawn_irq_bridge(evt: utils::eventfd::EventFd, irq: u32, intc: IrqChip) {
+    thread::Builder::new()
+        .name(format!("irq_bridge_{irq}"))
+        .spawn(move || {
+            loop {
+                if evt.wait_and_drain().is_err() {
+                    break;
+                }
+                if let Err(e) = intc.lock().unwrap().set_irq(Some(irq), None) {
+                    error!("irq_bridge_{irq}: set_irq failed: {e:?}");
+                }
+            }
+        })
+        .expect("failed to spawn IRQ bridge thread");
+}
+
 fn attach_legacy_devices(
     _vm: &Vm,
     _split_irqchip: bool,
     pio_device_manager: &mut PortIODeviceManager,
-    _mmio_device_manager: &mut MMIODeviceManager,
-    _intc: Option<Arc<Mutex<IrqChipDevice>>>,
+    mmio_device_manager: &mut MMIODeviceManager,
+    intc: Option<Arc<Mutex<IrqChipDevice>>>,
 ) -> std::result::Result<(), StartMicrovmError> {
     pio_device_manager
         .register_devices()
         .map_err(Error::LegacyIOBus)
+        .map_err(StartMicrovmError::Internal)?;
+
+    // Bridge the legacy serial ports' interrupt eventfds to real IOAPIC-routed
+    // interrupts. Standard PC IRQ assignment: COM1/COM3 share IRQ4, COM2/COM4
+    // share IRQ3. Without this, kernel printk output (which polls the UART's
+    // line-status register directly) works fine, but any interrupt-driven tty
+    // write — i.e. everything a real shell or userspace program writes to the
+    // console once the kernel's normal (non-early) 8250 driver takes over —
+    // blocks forever waiting for a "transmit holding register empty"
+    // interrupt that never arrives.
+    if let Some(intc) = &intc {
+        for (evt, irq) in [
+            (&pio_device_manager.com_evt_1, 4),
+            (&pio_device_manager.com_evt_2, 3),
+            (&pio_device_manager.com_evt_3, 4),
+            (&pio_device_manager.com_evt_4, 3),
+        ] {
+            let evt = evt.try_clone().map_err(Error::EventFd).map_err(StartMicrovmError::Internal)?;
+            spawn_irq_bridge(evt, irq, intc.clone());
+        }
+    }
+
+    // Wires the IOAPIC's MMIO region (0xfec00000) onto the bus so the guest's own
+    // IOAPIC driver can program redirection entries once it discovers the IOAPIC via
+    // the MADT (see arch::x86_64::acpi). Without this the WhpIoapic device exists but
+    // is unreachable, and Linux falls back to a NULL legacy PIC with no working timer
+    // IRQ route at all.
+    mmio_device_manager
+        .register_mmio_ioapic(intc)
+        .map_err(Error::RegisterMMIODevice)
         .map_err(StartMicrovmError::Internal)?;
 
     Ok(())
@@ -2192,25 +2263,17 @@ fn create_vcpus_x86_64(
     pvh: bool,
     #[cfg(feature = "tee")] _pm_sender: Sender<WorkerMessage>,
 ) -> super::Result<Vec<Vcpu>> {
-    eprintln!("[create_vcpus_x86_64] ENTERED, vcpu_count={}", vcpu_config.vcpu_count);
-
     let mut vcpus = Vec::with_capacity(vcpu_config.vcpu_count as usize);
     for cpu_index in 0..vcpu_config.vcpu_count {
-        eprintln!("[create_vcpus_x86_64] Creating vCPU {}", cpu_index);
-
         let mut vcpu = vm.create_vcpu(cpu_index.into()).map_err(Error::Vcpu)?;
-        eprintln!("[create_vcpus_x86_64] vCPU {} created, now configuring", cpu_index);
 
         vcpu.configure(vcpu_config, entry_addr.raw_value(), pvh)
             .map_err(Error::Vcpu)?;
-        eprintln!("[create_vcpus_x86_64] vCPU {} configured", cpu_index);
-        
+
         vcpu.set_io_bus(io_bus.clone());
-        eprintln!("[create_vcpus_x86_64] vCPU {} io_bus set", cpu_index);
-        
+
         vcpus.push(vcpu);
     }
-    eprintln!("[create_vcpus_x86_64] All {} vCPUs created successfully", vcpu_config.vcpu_count);
     Ok(vcpus)
 }
 
@@ -2334,7 +2397,7 @@ fn attach_mmio_device(
         vmm.mmio_device_manager
             .register_mmio_device(mmio_device, type_id, id)?;
 
-    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
+    #[cfg(target_arch = "x86_64")]
     vmm.mmio_device_manager
         .add_device_to_cmdline(_cmdline, _mmio_base, _irq)?;
 

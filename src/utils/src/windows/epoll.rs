@@ -212,6 +212,11 @@ fn associate_wcp(
 pub struct Epoll {
     iocp: Arc<CompletionPort>,
     entries: Vec<OVERLAPPED_ENTRY>,
+    /// Level-triggered watches delivered by the previous [`wait`](Self::wait)
+    /// call, whose WCP re-association is deferred until the *next* call.
+    /// See the "KNOWN RACE" note in `wait` for why this can't happen
+    /// immediately after delivery.
+    pending_rearm: Vec<*mut Watch>,
 }
 
 impl Clone for Epoll {
@@ -219,6 +224,7 @@ impl Clone for Epoll {
         Epoll {
             iocp: self.iocp.clone(),
             entries: Vec::new(),
+            pending_rearm: Vec::new(),
         }
     }
 }
@@ -238,6 +244,7 @@ impl Epoll {
                 zombies: Mutex::new(Vec::new()),
             }),
             entries: Vec::with_capacity(32),
+            pending_rearm: Vec::new(),
         })
     }
 
@@ -350,6 +357,22 @@ impl Epoll {
     ) -> io::Result<usize> {
         let iocp_handle = self.iocp.handle;
 
+        // Re-associate level-triggered watches delivered by the *previous*
+        // call now, rather than immediately after delivery. If the
+        // underlying handle is still signaled at re-association time,
+        // NtAssociateWaitCompletionPacket immediately posts another
+        // completion packet, producing a spurious duplicate delivery for an
+        // event the caller hasn't had a chance to drain yet (e.g. via
+        // EventFd::read()). Waiting until the caller has returned from
+        // processing the previous batch -- and thus had a chance to drain
+        // the handles -- avoids that duplicate.
+        for watch_ptr in self.pending_rearm.drain(..) {
+            let watch = unsafe { &*watch_ptr };
+            if watch.is_active.load(Ordering::Acquire) {
+                let _ = associate_wcp(watch.wcp, iocp_handle, watch.fd, watch_ptr as *mut _);
+            }
+        }
+
         let capacity = events.len().min(max_events).min(i32::MAX as usize);
         if capacity == 0 {
             return Ok(0);
@@ -412,14 +435,17 @@ impl Epoll {
             result_count += 1;
 
             if !event_set.contains(EventSet::EDGE_TRIGGERED) {
-                // Level-triggered: re-associate the WCP so the next signal
-                // on this handle produces another completion packet.
+                // Level-triggered: queue this watch for WCP re-association on
+                // the *next* call to `wait` (see the comment at the top of
+                // this method for why re-associating immediately here would
+                // produce spurious duplicate deliveries).
                 //
-                // KNOWN RACE: there is a race between this call and
-                // `CloseHandle(watch.wcp)` in `Epoll::ctl(Delete)`.  Another
-                // thread may delete the watch (marking it inactive and closing
-                // the WCP handle) between our `is_active` check above and the
-                // `associate_wcp` call here.  In that case:
+                // KNOWN RACE: there is a race between the deferred
+                // `associate_wcp` call and `CloseHandle(watch.wcp)` in
+                // `Epoll::ctl(Delete)`.  Another thread may delete the watch
+                // (marking it inactive and closing the WCP handle) between
+                // our `is_active` check above and the eventual re-associate.
+                // In that case:
                 //
                 //  1. The WCP handle is already closed and
                 //     `NtAssociateWaitCompletionPacket` returns
@@ -439,7 +465,7 @@ impl Epoll {
                 //
                 // We should try to remove the GC mechanism but for now
                 // this is acceptable.
-                let _ = associate_wcp(watch.wcp, iocp_handle, watch.fd, watch_ptr as *mut _);
+                self.pending_rearm.push(watch_ptr as *mut Watch);
             }
         }
 
@@ -679,6 +705,60 @@ mod tests {
             .ctl(ControlOperation::Delete, ev, &EpollEvent::default())
             .unwrap();
         close(ev);
+    }
+
+    /// Reproduces the block/fs worker pattern: an `EFD_NONBLOCK` `EventFd`
+    /// registered level-triggered, drained via `EventFd::read()` in response
+    /// to each `wait()` delivery -- mirroring `BlockWorker::process_queue_event`.
+    ///
+    /// If `wait()` re-associated the WCP immediately after delivery (instead
+    /// of deferring to the next call), the still-signaled handle would
+    /// immediately post a duplicate completion packet, and the *next*
+    /// `wait()` would report the handle ready again with nothing left to
+    /// read -- `EventFd::read()` would return `WouldBlock` even though the
+    /// caller drained every real write.
+    #[test]
+    fn test_level_triggered_no_spurious_wouldblock_after_drain() {
+        use super::super::eventfd::{EFD_NONBLOCK, EventFd};
+
+        let evfd = EventFd::new(EFD_NONBLOCK).unwrap();
+        let mut epoll = Epoll::new().unwrap();
+        let fd = evfd.as_raw_fd();
+        epoll
+            .ctl(
+                ControlOperation::Add,
+                fd,
+                &EpollEvent::new(EventSet::IN, fd as u64),
+            )
+            .unwrap();
+
+        let mut ready = vec![EpollEvent::default(); 8];
+
+        for i in 0..50 {
+            evfd.write(1).unwrap();
+
+            let n = epoll.wait(8, 1000, &mut ready).unwrap();
+            assert_eq!(n, 1, "iteration {i}: expected exactly one ready event");
+            assert_eq!(ready[0].fd(), fd);
+
+            // Mirrors process_queue_event(): drain the real write.
+            evfd.read().unwrap_or_else(|e| {
+                panic!("iteration {i}: spurious WouldBlock on drain: {e:?}")
+            });
+
+            // No more work pending: the next wait() must not report this
+            // handle ready again (which would indicate a duplicate,
+            // already-drained completion packet was queued).
+            let n = epoll.wait(8, 50, &mut ready).unwrap();
+            assert_eq!(
+                n, 0,
+                "iteration {i}: spurious duplicate delivery after drain"
+            );
+        }
+
+        epoll
+            .ctl(ControlOperation::Delete, fd, &EpollEvent::default())
+            .unwrap();
     }
 
     #[test]

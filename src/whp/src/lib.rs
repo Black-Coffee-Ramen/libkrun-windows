@@ -210,6 +210,7 @@ pub struct ExceptionExitInfo {
 
 pub struct WhpVm {
     handle: WHV_PARTITION_HANDLE,
+    tsc_freq_hz: u64,
 }
 
 #[repr(C)]
@@ -261,34 +262,26 @@ impl WhpVm {
     /// WHvSetupPartition — finalizes the partition. After this call, configuration is locked and you can start creating vCPUs.
     ///                     You cannot change the config (like processor count) after this call.
     pub fn new(vcpu_count: u32) -> Result<Self, Error> {
-        eprintln!("[WhpVm::new] START with {} vCPUs", vcpu_count);
-        
         let handle = unsafe {
-            eprintln!("[WhpVm::new] Calling WHvCreatePartition...");
             let mut h: WHV_PARTITION_HANDLE = 0;
             let hr = WHvCreatePartition(&mut h);
             if hr != S_OK {
-                eprintln!("[WhpVm::new] WHvCreatePartition failed: 0x{:08X}", hr);
+                error!("WHvCreatePartition failed: 0x{:08X}", hr);
                 return Err(Error::CreatePartition(hr));
             }
-            eprintln!("[WhpVm::new] WHvCreatePartition succeeded, handle: 0x{:X}", h);
             h
         };
 
-        eprintln!("[WhpVm::new] Detecting TSC frequency...");
         let tsc_freq_hz = Self::detect_tsc_frequency();
-        eprintln!("[WhpVm::new] TSC frequency: {} Hz", tsc_freq_hz);
 
-        eprintln!("[WhpVm::new] Configuring partition...");
         if let Err(e) = Self::configure_partition(handle, vcpu_count, tsc_freq_hz) {
-            eprintln!("[WhpVm::new] configure_partition failed: {:?}", e);
+            error!("configure_partition failed: {:?}", e);
             let _ = unsafe { WHvDeletePartition(handle) };
             return Err(e);
         }
-        eprintln!("[WhpVm::new] Partition configured successfully");
 
-        debug!("WHP partition created with {vcpu_count} vCPU(s)");
-        Ok(WhpVm { handle })
+        debug!("WHP partition created with {vcpu_count} vCPU(s), TSC frequency {tsc_freq_hz} Hz");
+        Ok(WhpVm { handle, tsc_freq_hz })
     }
 
     fn configure_partition(
@@ -296,13 +289,10 @@ impl WhpVm {
         vcpu_count: u32,
         tsc_freq_hz: u64,
     ) -> Result<(), Error> {
-        eprintln!("[configure_partition] Setting processor count...");
         Self::set_property(handle, WHvPartitionPropertyCodeProcessorCount, |p| {
             p.ProcessorCount = vcpu_count;
         })?;
-        eprintln!("[configure_partition] Processor count set OK");
 
-        eprintln!("[configure_partition] Setting APIC emulation mode...");
         Self::set_property(
             handle,
             WHvPartitionPropertyCodeLocalApicEmulationMode,
@@ -310,18 +300,14 @@ impl WhpVm {
                 p.LocalApicEmulationMode = WHvX64LocalApicEmulationModeXApic;
             },
         )?;
-        eprintln!("[configure_partition] APIC mode set OK");
 
-        eprintln!("[configure_partition] Setting extended VM exits...");
         Self::set_property(handle, WHvPartitionPropertyCodeExtendedVmExits, |p| {
             p.ExtendedVmExits.AsUINT64 = 0b10; // bit 1 = X64MsrExit
         })?;
-        eprintln!("[configure_partition] Extended VM exits set OK");
 
         // Intercept the exceptions that normally cascade into an opaque
         // UnrecoverableException (triple fault) so we can see the real vector,
         // error code, and faulting address instead of a dead end.
-        eprintln!("[configure_partition] Setting exception exit bitmap...");
         const EXCEPTION_BITMAP: u64 = (1 << 0)  // #DE
             | (1 << 6)   // #UD
             | (1 << 8)   // #DF
@@ -334,32 +320,23 @@ impl WhpVm {
         Self::set_property(handle, WHvPartitionPropertyCodeExceptionExitBitmap, |p| {
             p.ExceptionExitBitmap = EXCEPTION_BITMAP;
         })?;
-        eprintln!("[configure_partition] Exception exit bitmap set OK");
 
         // Setting MSR exit bitmap - skip if unsupported (not fatal for boot).
         // WHV_X64_MSR_EXIT_BITMAP is a single u64 of predefined MSR-category
         // bits (not a per-MSR-number array); route it through set_property
         // like every other partition property so the buffer size WHV sees
         // matches WHV_PARTITION_PROPERTY, not just this one field.
-        eprintln!("[configure_partition] Setting MSR exit bitmap...");
         let hr = Self::set_property(handle, WHvPartitionPropertyCodeX64MsrExitBitmap, |p| {
             p.X64MsrExitBitmap.AsUINT64 = u64::MAX;
         });
         if let Err(e) = hr {
-            eprintln!(
-                "[configure_partition] MSR exit bitmap not supported ({e:?}), continuing"
-            );
+            debug!("MSR exit bitmap not supported ({e:?}), continuing");
             // Not fatal - we'll handle MSRs through other means or ignore
-        } else {
-            eprintln!("[configure_partition] MSR exit bitmap set OK");
         }
 
-        eprintln!("[configure_partition] Getting processor features banks...");
         let processor_features_banks = get_processor_features_banks()?;
-        eprintln!("[configure_partition] Processor features banks count: {}", processor_features_banks.BanksCount);
-        
+
         if processor_features_banks.BanksCount >= 2 {
-            eprintln!("[configure_partition] Setting processor features banks...");
             Self::set_property(
                 handle,
                 WHvPartitionPropertyCodeProcessorFeaturesBanks,
@@ -371,10 +348,8 @@ impl WhpVm {
                     }
                 },
             )?;
-            eprintln!("[configure_partition] Processor features banks set OK");
         }
 
-        eprintln!("[configure_partition] Setting synthetic processor features banks...");
         Self::set_property(
             handle,
             WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks,
@@ -385,9 +360,7 @@ impl WhpVm {
                 }
             },
         )?;
-        eprintln!("[configure_partition] Synthetic processor features banks set OK");
 
-        eprintln!("[configure_partition] Building CPUID results list...");
         let mut cpuid_results: Vec<WHV_X64_CPUID_RESULT> = Vec::new();
 
         // WHP does NOT expose Hyper-V CPUID to the guest automatically;
@@ -429,6 +402,16 @@ impl WhpVm {
         const ACCESS_VP_INDEX: u32 = 1 << 6;
         const ACCESS_REF_TSC: u32 = 1 << 9;
         const ACCESS_FREQ_REGS: u32 = 1 << 11;
+        // EDX here is a *different* bitset ("Group D" / misc features, TLFS
+        // HYPERV_CPUID_FEATURES.EDX) from EAX's partition privilege flags above.
+        // Linux's ms_hyperv_init_platform() only wires up hv_get_tsc_khz() (the
+        // Hyper-V-native TSC/CPU calibration path, which bypasses the Intel-only
+        // CPUID-0x15 and PIT-dependent calibration entirely) when BOTH
+        // EAX.ACCESS_FREQUENCY_MSRS and EDX.FREQUENCY_MSRS_AVAILABLE are set. Without
+        // this bit Linux falls through to PIT/HPET calibration, which this port
+        // doesn't emulate (no real i8253 counter), so tsc_khz and lapic_timer_period
+        // never get set and jiffies never advance.
+        const FEATURE_FREQUENCY_MSRS_AVAILABLE: u32 = 1 << 8;
         cpuid_results.push(WHV_X64_CPUID_RESULT {
             Function: 0x40000003,
             Reserved: [0; 3],
@@ -440,7 +423,7 @@ impl WhpVm {
                 | ACCESS_FREQ_REGS,
             Ebx: 0,
             Ecx: 0,
-            Edx: 0,
+            Edx: FEATURE_FREQUENCY_MSRS_AVAILABLE,
         });
         // 0x40000004 — Recommendations
         cpuid_results.push(WHV_X64_CPUID_RESULT {
@@ -508,7 +491,6 @@ impl WhpVm {
             });
         }
 
-        eprintln!("[configure_partition] Setting CPUID result list ({} entries)...", cpuid_results.len());
         let hr = unsafe {
             WHvSetPartitionProperty(
                 handle,
@@ -518,18 +500,15 @@ impl WhpVm {
             )
         };
         if hr != S_OK {
-            eprintln!("[configure_partition] Failed to set CPUID result list: 0x{:08X}", hr);
+            error!("Failed to set CPUID result list: 0x{:08X}", hr);
             return Err(Error::SetPartitionProperty(hr));
         }
-        eprintln!("[configure_partition] CPUID result list set OK");
 
-        eprintln!("[configure_partition] Calling WHvSetupPartition...");
         let hr = unsafe { WHvSetupPartition(handle) };
         if hr != S_OK {
-            eprintln!("[configure_partition] WHvSetupPartition failed: 0x{:08X}", hr);
+            error!("WHvSetupPartition failed: 0x{:08X}", hr);
             Err(Error::SetupPartition(hr))
         } else {
-            eprintln!("[configure_partition] WHvSetupPartition succeeded!");
             Ok(())
         }
     }
@@ -560,41 +539,29 @@ impl WhpVm {
     /// Tries CPUID 0x15, then 0x16 (Intel), then falls back to measuring
     /// via RDTSC over a short sleep (works on AMD and all other x86_64).
     fn detect_tsc_frequency() -> u64 {
-        eprintln!("[detect_tsc_frequency] START");
-        
-        unsafe {
-            // Leaf 0 returns the maximum supported standard leaf in EAX.
-            // leaves 0x15 and 0x16 may not be supported (like in non-Intel hardware (like AMD)
-            // or when using nested virtualization), so it's better to check first.
-            let max_leaf = core::arch::x86_64::__cpuid(0x0).eax;
-            eprintln!("[detect_tsc_frequency] max_leaf: {}", max_leaf);
+        // Leaf 0 returns the maximum supported standard leaf in EAX.
+        // leaves 0x15 and 0x16 may not be supported (like in non-Intel hardware (like AMD)
+        // or when using nested virtualization), so it's better to check first.
+        let max_leaf = core::arch::x86_64::__cpuid(0x0).eax;
 
-            if max_leaf >= 0x15 {
-                let cpuid15 = core::arch::x86_64::__cpuid(0x15);
-                eprintln!("[detect_tsc_frequency] CPUID 0x15: EAX={}, EBX={}, ECX={}, EDX={}", 
-                    cpuid15.eax, cpuid15.ebx, cpuid15.ecx, cpuid15.edx);
-                if cpuid15.eax != 0 && cpuid15.ebx != 0 && cpuid15.ecx != 0 {
-                    let freq = (cpuid15.ecx as u64 * cpuid15.ebx as u64) / cpuid15.eax as u64;
-                    eprintln!("[detect_tsc_frequency] TSC frequency from CPUID 0x15: {} Hz", freq);
-                    debug!("TSC frequency from CPUID 0x15: {} Hz", freq);
-                    return freq;
-                }
-            }
-
-            if max_leaf >= 0x16 {
-                let cpuid16 = core::arch::x86_64::__cpuid(0x16);
-                eprintln!("[detect_tsc_frequency] CPUID 0x16: EAX={}, EBX={}, ECX={}, EDX={}", 
-                    cpuid16.eax, cpuid16.ebx, cpuid16.ecx, cpuid16.edx);
-                if cpuid16.eax != 0 {
-                    let freq = cpuid16.eax as u64 * 1_000_000;
-                    eprintln!("[detect_tsc_frequency] TSC frequency from CPUID 0x16: {} Hz", freq);
-                    debug!("TSC frequency from CPUID 0x16: {} Hz", freq);
-                    return freq;
-                }
+        if max_leaf >= 0x15 {
+            let cpuid15 = core::arch::x86_64::__cpuid(0x15);
+            if cpuid15.eax != 0 && cpuid15.ebx != 0 && cpuid15.ecx != 0 {
+                let freq = (cpuid15.ecx as u64 * cpuid15.ebx as u64) / cpuid15.eax as u64;
+                debug!("TSC frequency from CPUID 0x15: {} Hz", freq);
+                return freq;
             }
         }
 
-        eprintln!("[detect_tsc_frequency] CPUID 0x15/0x16 unavailable, measuring TSC frequency via QPC");
+        if max_leaf >= 0x16 {
+            let cpuid16 = core::arch::x86_64::__cpuid(0x16);
+            if cpuid16.eax != 0 {
+                let freq = cpuid16.eax as u64 * 1_000_000;
+                debug!("TSC frequency from CPUID 0x16: {} Hz", freq);
+                return freq;
+            }
+        }
+
         debug!("CPUID 0x15/0x16 unavailable, measuring TSC frequency via QPC");
 
         // If CPUID 0x15/0x16 is unavailable, we try to measure the CPU's TSC frequency by using the
@@ -611,52 +578,39 @@ impl WhpVm {
             // No need to check the result, it will always succeed
             // https://learn.microsoft.com/en-us/windows/win32/api/profileapi/nf-profileapi-queryperformancefrequency#return-value
             let _ = QueryPerformanceFrequency(&mut qpc_freq);
-            eprintln!("[detect_tsc_frequency] QPC frequency: {}", qpc_freq);
             // Take a snapshot of the current QPC tick count
             // No need to check the result, it will always succeed.
             // https://learn.microsoft.com/en-us/windows/win32/api/profileapi/nf-profileapi-queryperformancecounter#return-value
             let _ = QueryPerformanceCounter(&mut start_qpc);
-            eprintln!("[detect_tsc_frequency] start_qpc: {}", start_qpc);
         }
 
         // Take a snapshot of the CPU's TSC
         let start_tsc = unsafe { core::arch::x86_64::_rdtsc() };
-        eprintln!("[detect_tsc_frequency] start_tsc: {}", start_tsc);
 
         // Calculate how many QPC ticks equal 10 milliseconds and loop over it.
         // If we used `std::thread::sleep(10ms)` instead, the OS might put this thread
         // to sleep for 15ms or 20ms, ruining our highly sensitive calibration interval.
         let target_qpc = start_qpc + (qpc_freq / 100);
-        eprintln!("[detect_tsc_frequency] target_qpc: {}", target_qpc);
-        
-        let mut iterations = 0;
+
         loop {
             unsafe {
                 // No need to check the result, it will always succeed.
                 let _ = QueryPerformanceCounter(&mut end_qpc);
             }
-            iterations += 1;
             if end_qpc >= target_qpc {
-                eprintln!("[detect_tsc_frequency] Reached target after {} iterations, end_qpc: {}", iterations, end_qpc);
                 break;
-            }
-            if iterations % 1000000 == 0 {
-                eprintln!("[detect_tsc_frequency] Still waiting... iteration {}, end_qpc: {}", iterations, end_qpc);
             }
         }
 
         // Take a snapshot of the CPU's TSC after 10ms
         let end_tsc = unsafe { core::arch::x86_64::_rdtsc() };
-        eprintln!("[detect_tsc_frequency] end_tsc: {}", end_tsc);
         // Calculate the actual elapsed QPC ticks
         let qpc_elapsed = end_qpc - start_qpc;
-        eprintln!("[detect_tsc_frequency] qpc_elapsed: {}", qpc_elapsed);
 
         if qpc_elapsed > 0 {
             let tsc_elapsed = end_tsc.wrapping_sub(start_tsc);
             // Calculate utilizing u128 to prevent overflow before dividing
             let freq = (tsc_elapsed as u128 * qpc_freq as u128 / qpc_elapsed as u128) as u64;
-            eprintln!("[detect_tsc_frequency] Measured frequency: {} Hz ({} MHz)", freq, freq / 1_000_000);
             debug!(
                 "TSC frequency measured: {} Hz ({} MHz)",
                 freq,
@@ -753,6 +707,14 @@ impl WhpVm {
 
     pub fn partition_handle(&self) -> WHV_PARTITION_HANDLE {
         self.handle
+    }
+
+    /// TSC frequency in Hz detected at partition creation, the same value advertised
+    /// to the guest via CPUID leaf 0x15. Used to answer `HV_X64_MSR_TSC_FREQUENCY`
+    /// (0x40000022) reads, since Linux's Hyper-V TSC calibration path
+    /// (`hv_get_tsc_khz`) reads it directly via RDMSR rather than CPUID.
+    pub fn tsc_freq_hz(&self) -> u64 {
+        self.tsc_freq_hz
     }
 }
 
@@ -903,13 +865,11 @@ pub struct WhpVcpu {
 impl WhpVcpu {
     /// Creates a new virtual processor within the given partition.
     pub fn new(vm: Arc<WhpVm>, index: u32) -> Result<Self, Error> {
-        eprintln!("[WhpVcpu::new] Creating vCPU {}", index);
         let hr = unsafe { WHvCreateVirtualProcessor(vm.partition_handle(), index, 0) };
         if hr != S_OK {
-            eprintln!("[WhpVcpu::new] WHvCreateVirtualProcessor failed: 0x{:08X}", hr);
+            error!("WHvCreateVirtualProcessor failed: 0x{:08X}", hr);
             return Err(Error::CreateVirtualProcessor(hr));
         }
-        eprintln!("[WhpVcpu::new] vCPU {} created successfully", index);
 
         debug!("Created WHP vCPU {index}");
         Ok(WhpVcpu {
@@ -934,7 +894,7 @@ impl WhpVcpu {
             )
         };
         if hr != S_OK {
-            eprintln!("[WhpVcpu::run] WHvRunVirtualProcessor failed: 0x{:08X}", hr);
+            error!("WHvRunVirtualProcessor failed: 0x{:08X}", hr);
             return Err(Error::RunVirtualProcessor(hr));
         }
 

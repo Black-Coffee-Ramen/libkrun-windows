@@ -235,7 +235,14 @@ impl Serial {
     }
 
     fn raw_input(&mut self, data: &[u8]) -> io::Result<()> {
-        if !self.is_loop() {
+        // A 0-byte read means EOF or a spurious wakeup, not "data arrived": `recv_data`
+        // unconditionally sets LSR_DATA_BIT and fires an RX interrupt, so calling it here
+        // would tell the guest a byte is ready when `in_buffer` never actually grew. The
+        // guest would then read a phantom NUL from the (still-empty) buffer, re-triggering
+        // another "readable" edge — an interrupt storm that pins the vCPU and drowns real
+        // output. Harmless when input is a live terminal (never signals ready-with-0-bytes);
+        // only observed once EOF-on-a-pipe/file input started actually being polled.
+        if !data.is_empty() && !self.is_loop() {
             self.in_buffer.extend(data);
             self.recv_data()?;
         }
@@ -276,19 +283,23 @@ impl Subscriber for Serial {
             return;
         }
 
-        if let Some(input) = self.input.as_mut()
-            && input.as_raw_fd() == source
-        {
-            let mut out = [0u8; 32];
-            match input.read(&mut out[..]) {
-                Ok(count) => {
-                    self.raw_input(&out[..count])
-                        .unwrap_or_else(|e| warn!("Serial error on input: {e}"));
-                }
-                Err(e) => {
-                    warn!("error while reading stdin: {e:?}");
+        match self.input.as_mut() {
+            Some(input) if input.as_raw_fd() == source => {
+                let mut out = [0u8; 32];
+                match input.read(&mut out[..]) {
+                    Ok(count) => self
+                        .raw_input(&out[..count])
+                        .unwrap_or_else(|e| warn!("Serial error on input: {e}")),
+                    Err(e) => warn!("error while reading stdin: {e:?}"),
                 }
             }
+            Some(input) => {
+                warn!(
+                    "process() source mismatch: event.fd()={source:?} input.as_raw_fd()={:?}",
+                    input.as_raw_fd()
+                );
+            }
+            None => {}
         }
     }
 

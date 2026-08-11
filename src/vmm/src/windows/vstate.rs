@@ -31,7 +31,7 @@ use windows_sys::Win32::System::Hypervisor::{
     WHV_REGISTER_NAME, WHV_REGISTER_VALUE, WHV_TRANSLATE_GVA_FLAGS, WHV_TRANSLATE_GVA_RESULT,
     WHV_TRANSLATE_GVA_RESULT_CODE,
     WHvX64RegisterCr0, WHvX64RegisterCr2, WHvX64RegisterCr3, WHvX64RegisterCr4,
-    WHvX64RegisterCs, WHvX64RegisterDs, WHvX64RegisterEfer, WHvX64RegisterEs, WHvX64RegisterFs,
+    WHvX64RegisterCs, WHvX64RegisterDs, WHvX64RegisterEs, WHvX64RegisterFs,
     WHvX64RegisterGdtr, WHvX64RegisterGs, WHvX64RegisterIdtr,
     WHvX64RegisterR10, WHvX64RegisterR11, WHvX64RegisterR12, WHvX64RegisterR13,
     WHvX64RegisterR14, WHvX64RegisterR15, WHvX64RegisterR8, WHvX64RegisterR9,
@@ -188,13 +188,10 @@ impl Vm {
     /// WHP availability is checked up front so callers get a deterministic error on hosts that
     /// do not expose the Windows Hypervisor Platform.
     pub fn new(vm_config: &VmConfig) -> Result<Self> {
-        eprintln!("[Vm::new] Checking hypervisor availability...");
         check_hypervisor().map_err(Error::HypervisorUnavailable)?;
 
         let vcpu_count = u32::from(vm_config.vcpu_count.unwrap_or(1));
-        eprintln!("[Vm::new] Creating WHP partition with {} vCPUs", vcpu_count);
         let whp_vm = Arc::new(WhpVm::new(vcpu_count).map_err(Error::VmCreate)?);
-        eprintln!("[Vm::new] WHP partition created successfully");
 
         let halted_flags = (0..vcpu_count).map(|_| Arc::new(AtomicBool::new(false))).collect();
 
@@ -218,26 +215,21 @@ impl Vm {
     /// Windows guests still rely on a conventional guest-memory layout, so the memory object is
     /// retained by the VM and cloned into each vCPU for register/setup helpers that need it.
     pub fn memory_init(&mut self, guest_memory: &GuestMemoryMmap) -> Result<()> {
-        eprintln!("[Vm::memory_init] Initializing guest memory...");
         let guest_memory = Arc::new(guest_memory.clone());
 
         for region in guest_memory.iter() {
             let host_addr = guest_memory
                 .get_host_address(region.start_addr())
                 .expect("guest memory region must have a host mapping");
-            eprintln!("[Vm::memory_init] Mapping region: GPA 0x{:x}, size 0x{:x}, host 0x{:p}",
-                region.start_addr().raw_value(), region.len(), host_addr);
             self.map_memory(region.start_addr().raw_value(), region.len(), host_addr)?;
         }
 
         self.guest_memory = Some(guest_memory);
-        eprintln!("[Vm::memory_init] Guest memory initialization complete");
         Ok(())
     }
 
     /// Maps a single guest physical range into the partition.
     pub fn map_memory(&mut self, guest_addr: u64, size: u64, host_addr: *mut u8) -> Result<()> {
-        eprintln!("[Vm::map_memory] Mapping GPA 0x{:x} size 0x{:x}", guest_addr, size);
         unsafe {
             self.whp_vm
                 .map_memory(host_addr.cast(), guest_addr, size)
@@ -245,7 +237,6 @@ impl Vm {
         }
 
         self.mappings.push(MemoryMapping { guest_addr, size });
-        eprintln!("[Vm::map_memory] Mapping complete");
         Ok(())
     }
 
@@ -310,7 +301,6 @@ impl Vm {
 
     /// Creates a new virtual processor attached to this partition.
     pub fn create_vcpu(&self, cpu_id: u32) -> Result<Vcpu> {
-        eprintln!("[Vm::create_vcpu] Creating vCPU {}", cpu_id);
         if cpu_id >= self.vcpu_count {
             return Err(Error::InvalidVcpuId {
                 cpu_id,
@@ -324,9 +314,7 @@ impl Vm {
             .cloned()
             .ok_or(Error::GuestMemoryNotInitialized)?;
 
-        let vcpu = Vcpu::new(self, cpu_id, guest_memory)?;
-        eprintln!("[Vm::create_vcpu] vCPU {} created successfully", cpu_id);
-        Ok(vcpu)
+        Vcpu::new(self, cpu_id, guest_memory)
     }
 
     /// Returns a clone of the underlying WHP VM handle.
@@ -339,10 +327,14 @@ impl Vm {
         self.whp_vm.partition_handle()
     }
 
-    /// Starts a background thread that periodically fires the legacy PIT/IRQ0 timer
-    /// interrupt on `cpu_id`, injected directly as vector 32 (Linux's `IRQ0_VECTOR`, the
-    /// fixed vector ISA IRQ 0 is assigned during early boot regardless of whether
-    /// delivery later moves from the legacy PIC to the IOAPIC).
+    /// Starts a background thread that periodically fires the legacy PIT/IRQ0 timer tick
+    /// on `cpu_id`, routed through the IOAPIC's GSI 2 (the ACPI MADT interrupt source
+    /// override this port advertises remaps ISA IRQ0 to GSI2, the standard PC wiring of
+    /// the 8254 PIT output to IOAPIC pin 2). Going through the IOAPIC — rather than
+    /// injecting a hardcoded fixed vector directly — lets the guest's own IOAPIC driver
+    /// pick the vector/destination via the redirection table entry it programs after
+    /// discovering the IOAPIC from the MADT (see `arch::x86_64::acpi`); a hardcoded
+    /// vector has no handler installed for it and is silently dropped.
     ///
     /// `WHvCancelRunVirtualProcessor` aborts whatever `WHvRunVirtualProcessor` call is in
     /// progress, not just a halted one. Canceling unconditionally on every tick was
@@ -353,7 +345,7 @@ impl Vm {
     /// parked in `WHvRunVirtualProcessor` after a HLT exit — the case `cancel_vcpu` exists
     /// for — so a busy vCPU is left alone and simply picks up the interrupt on its next
     /// natural exit.
-    pub fn start_pit_timer(&self, cpu_id: u32) -> PitTimerHandle {
+    pub fn start_pit_timer(&self, cpu_id: u32, intc: devices::legacy::IrqChip) -> PitTimerHandle {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
         let whp_vm = self.whp_vm.clone();
@@ -364,14 +356,8 @@ impl Vm {
                 if thread_stop.load(Ordering::Relaxed) {
                     break;
                 }
-                if let Err(e) = whp_vm.request_interrupt(&InterruptRequest {
-                    interrupt_type: InterruptType::Fixed,
-                    destination_mode: InterruptDestinationMode::Physical,
-                    trigger_mode: InterruptTriggerMode::Edge,
-                    destination: cpu_id,
-                    vector: PIT_IRQ0_VECTOR,
-                }) {
-                    eprintln!("[pit_timer] request_interrupt failed: {e:?}");
+                if let Err(e) = intc.lock().unwrap().set_irq(Some(PIT_IOAPIC_GSI), None) {
+                    error!("pit_timer: set_irq failed: {e:?}");
                 }
                 if halted.load(Ordering::Relaxed) {
                     whp_vm.cancel_vcpu(cpu_id);
@@ -385,7 +371,13 @@ impl Vm {
     }
 }
 
-const PIT_IRQ0_VECTOR: u32 = 32;
+/// GSI the ACPI MADT interrupt source override remaps ISA IRQ0 (PIT) to. See
+/// `arch::x86_64::acpi::setup_acpi_tables`.
+const PIT_IOAPIC_GSI: u32 = 2;
+
+/// Hyper-V synthetic MSR (TLFS) giving the TSC frequency in Hz, read-only.
+/// See `hv_get_tsc_khz()` in Linux's arch/x86/kernel/cpu/mshyperv.c.
+const HV_X64_MSR_TSC_FREQUENCY: u32 = 0x4000_0022;
 
 /// Handle for the background thread started by [`Vm::start_pit_timer`]. Dropping it stops
 /// the thread and joins it.
@@ -464,7 +456,6 @@ impl Vcpu {
         regs::setup_sregs(&self.guest_memory, &self.whp_vcpu, pvh).map_err(Error::Regs)?;
         regs::setup_regs(&self.whp_vcpu, entry_addr).map_err(Error::Regs)?;
 
-        eprintln!("[vCPU {}] configured (entry=0x{:x}, pvh={})", self.cpu_id, entry_addr, pvh);
         Ok(())
     }
 
@@ -508,19 +499,18 @@ impl Vcpu {
     ) -> i32 {
         let vcpu = unsafe { &mut *(context as *mut Vcpu) };
         let Some(bus) = vcpu.io_bus.as_ref() else {
-            eprintln!("[vCPU {}] IO port callback: no IO bus", vcpu.cpu_id);
+            error!("[vCPU {}] IO port callback: no IO bus", vcpu.cpu_id);
             return E_FAIL;
         };
         let access = unsafe { &mut *io_access };
         let size = access.AccessSize as usize;
         let mut data = access.Data.to_le_bytes();
         if size == 0 || size > data.len() {
-            eprintln!("[vCPU {}] IO port callback: invalid size {}", vcpu.cpu_id, size);
+            error!("[vCPU {}] IO port callback: invalid size {}", vcpu.cpu_id, size);
             return E_FAIL;
         }
 
         let is_write = access.Direction != 0;
-        let port = access.Port;
 
         let handled = if is_write {
             bus.write(vcpu.cpu_id as u64, access.Port as u64, &data[..size])
@@ -551,13 +541,13 @@ impl Vcpu {
     ) -> i32 {
         let vcpu = unsafe { &mut *(context as *mut Vcpu) };
         let Some(bus) = vcpu.mmio_bus.as_ref() else {
-            eprintln!("[vCPU {}] MMIO callback: no MMIO bus", vcpu.cpu_id);
+            error!("[vCPU {}] MMIO callback: no MMIO bus", vcpu.cpu_id);
             return E_FAIL;
         };
         let access = unsafe { &mut *memory_access };
         let size = access.AccessSize as usize;
         if size == 0 || size > access.Data.len() {
-            eprintln!("[vCPU {}] MMIO callback: invalid size {}", vcpu.cpu_id, size);
+            error!("[vCPU {}] MMIO callback: invalid size {}", vcpu.cpu_id, size);
             return E_FAIL;
         }
 
@@ -571,10 +561,6 @@ impl Vcpu {
             // No device is mapped at this GPA. Treat it like real hardware's
             // implementation-defined behavior for an unmapped MMIO decode
             // (reads as all-ones, writes ignored) instead of killing the vCPU.
-            eprintln!(
-                "[vCPU {}] MMIO gpa 0x{:x} unhandled, ignoring",
-                vcpu.cpu_id, access.GpaAddress
-            );
             if access.Direction == 0 {
                 access.Data[..size].fill(0xff);
             }
@@ -653,7 +639,7 @@ impl Vcpu {
         let exception = self.whp_vcpu.exception_exit_info();
         let byte_count = usize::from(exception.instruction_byte_count)
             .min(exception.instruction_bytes.len());
-        eprintln!(
+        error!(
             "[vCPU {}] exit_context raw_reason={} exit_rip=0x{:016x} instr_len={} vp_bitfield=0x{:02x}",
             self.cpu_id,
             self.whp_vcpu.raw_exit_reason(),
@@ -661,7 +647,7 @@ impl Vcpu {
             self.whp_vcpu.instruction_length(),
             self.whp_vcpu.vp_context_bitfield(),
         );
-        eprintln!(
+        error!(
             "[vCPU {}] exception type=0x{:02x} info=0x{:08x} error_code=0x{:08x} parameter=0x{:016x} instruction_byte_count={}",
             self.cpu_id,
             exception.exception_type,
@@ -670,7 +656,7 @@ impl Vcpu {
             exception.exception_parameter,
             exception.instruction_byte_count,
         );
-        eprintln!(
+        error!(
             "[vCPU {}] exception instruction bytes: {:02x?}",
             self.cpu_id,
             &exception.instruction_bytes[..byte_count],
@@ -689,7 +675,7 @@ impl Vcpu {
             let [cs, ss, ds, es, fs, gs, gdtr, idtr] = segs;
             for (name, v) in [("CS", cs), ("SS", ss), ("DS", ds), ("ES", es), ("FS", fs), ("GS", gs)] {
                 let s = unsafe { v.Segment };
-                eprintln!(
+                error!(
                     "[vCPU {}] {name} sel=0x{:04x} base=0x{:016x} limit=0x{:08x} attr=0x{:04x}",
                     self.cpu_id,
                     s.Selector,
@@ -700,7 +686,7 @@ impl Vcpu {
             }
             let g = unsafe { gdtr.Table };
             let i = unsafe { idtr.Table };
-            eprintln!(
+            error!(
                 "[vCPU {}] GDTR base=0x{:016x} limit=0x{:04x}  IDTR base=0x{:016x} limit=0x{:04x}",
                 self.cpu_id, g.Base, g.Limit, i.Base, i.Limit,
             );
@@ -733,31 +719,30 @@ impl Vcpu {
 
         match regs {
             Ok(regs) => {
-                eprintln!(
+                error!(
                     "[vCPU {}] GPR rip=0x{:016x} rsp=0x{:016x} rbp=0x{:016x}",
                     self.cpu_id, regs[0], regs[1], regs[2]
                 );
-                eprintln!(
+                error!(
                     "[vCPU {}] GPR rax=0x{:016x} rbx=0x{:016x} rcx=0x{:016x} rdx=0x{:016x}",
                     self.cpu_id, regs[3], regs[4], regs[5], regs[6]
                 );
-                eprintln!(
+                error!(
                     "[vCPU {}] GPR rsi=0x{:016x} rdi=0x{:016x} r8=0x{:016x} r9=0x{:016x}",
                     self.cpu_id, regs[7], regs[8], regs[9], regs[10]
                 );
-                eprintln!(
+                error!(
                     "[vCPU {}] GPR r10=0x{:016x} r11=0x{:016x} r12=0x{:016x} r13=0x{:016x}",
                     self.cpu_id, regs[11], regs[12], regs[13], regs[14]
                 );
-                eprintln!(
+                error!(
                     "[vCPU {}] GPR r14=0x{:016x} r15=0x{:016x}",
                     self.cpu_id, regs[15], regs[16]
                 );
-                eprintln!(
+                error!(
                     "[vCPU {}] CTRL cr0=0x{:016x} cr2=0x{:016x} cr3=0x{:016x} cr4=0x{:016x} rflags=0x{:016x}",
                     self.cpu_id, regs[17], regs[18], regs[19], regs[20], regs[21]
                 );
-                eprintln!("[vCPU {}] CR2 (fault addr): 0x{:016x}", self.cpu_id, regs[18]);
 
                 let rip = regs[0];
                 let rsp = regs[1];
@@ -775,22 +760,22 @@ impl Vcpu {
                     }
                 }
                 if ok {
-                    eprintln!(
+                    error!(
                         "[vCPU {}] live guest memory at RIP: {:02x?}",
                         self.cpu_id, code_bytes
                     );
                 }
 
-                eprintln!("[vCPU {}] stack dump from RSP (rbp=0x{:016x}):", self.cpu_id, rbp);
+                error!("[vCPU {}] stack dump from RSP (rbp=0x{:016x}):", self.cpu_id, rbp);
                 for i in 0..32u64 {
                     let addr = rsp + i * 8;
                     match self.guest_memory.read_obj::<u64>(GuestAddress(addr)) {
-                        Ok(val) => eprintln!(
+                        Ok(val) => error!(
                             "[vCPU {}]   [rsp+0x{:03x}] 0x{:016x} = 0x{:016x}",
                             self.cpu_id, i * 8, addr, val
                         ),
                         Err(_) => {
-                            eprintln!(
+                            error!(
                                 "[vCPU {}]   [rsp+0x{:03x}] 0x{:016x} = <unreadable>",
                                 self.cpu_id, i * 8, addr
                             );
@@ -800,7 +785,7 @@ impl Vcpu {
                 }
             }
             Err(e) => {
-                eprintln!("[vCPU {}] failed to dump registers: {e:?}", self.cpu_id);
+                error!("[vCPU {}] failed to dump registers: {e:?}", self.cpu_id);
             }
         }
     }
@@ -839,13 +824,25 @@ impl Vcpu {
                 if msr.is_write {
                     // For writes, advance RIP past the WRMSR instruction
                     self.whp_vcpu.advance_rip().map_err(|e| {
-                        eprintln!("[vCPU {}] MSR write 0x{:x} advance failed: {:?}", self.cpu_id, msr.msr_number, e);
+                        error!("[vCPU {}] MSR write 0x{:x} advance failed: {:?}", self.cpu_id, msr.msr_number, e);
                         Error::VcpuRun(e)
                     })?;
+                } else if msr.msr_number == HV_X64_MSR_TSC_FREQUENCY {
+                    // Linux's Hyper-V TSC calibration path (hv_get_tsc_khz, used as
+                    // x86_platform.calibrate_tsc once the Hyper-V CPUID feature bits
+                    // are advertised) reads this MSR directly for the TSC frequency
+                    // in Hz, bypassing CPUID-0x15/PIT/HPET calibration entirely.
+                    let freq = self.whp_vcpu.vm().tsc_freq_hz();
+                    self.whp_vcpu
+                        .complete_msr_read((freq & 0xFFFF_FFFF) as u64, freq >> 32)
+                        .map_err(|e| {
+                            error!("[vCPU {}] MSR read HV_X64_MSR_TSC_FREQUENCY complete failed: {:?}", self.cpu_id, e);
+                            Error::VcpuRun(e)
+                        })?;
                 } else {
                     // For reads, return 0 (crude but lets kernel continue)
                     self.whp_vcpu.complete_msr_read(0, 0).map_err(|e| {
-                        eprintln!("[vCPU {}] MSR read 0x{:x} complete failed: {:?}", self.cpu_id, msr.msr_number, e);
+                        error!("[vCPU {}] MSR read 0x{:x} complete failed: {:?}", self.cpu_id, msr.msr_number, e);
                         Error::VcpuRun(e)
                     })?;
                 }
@@ -885,36 +882,32 @@ impl Vcpu {
             VcpuExitReason::Canceled => {}
             VcpuExitReason::Exception => {
                 let info = self.whp_vcpu.exception_exit_info();
-                eprintln!(
-                    "[vCPU {}] EXCEPTION vector={} ({}) error_code=0x{:x} parameter=0x{:016x}",
+                self.dump_unrecoverable_exception();
+                warn!(
+                    "WHP vCPU {} hit exception vector {} ({}) error_code=0x{:x} parameter=0x{:016x}",
                     self.cpu_id,
                     info.exception_type,
                     exception_vector_name(info.exception_type),
                     info.error_code,
                     info.exception_parameter,
                 );
-                self.dump_unrecoverable_exception();
-                warn!("WHP vCPU {} hit exception vector {}", self.cpu_id, info.exception_type);
                 return Err(Error::UnsupportedExit(exit));
             }
             VcpuExitReason::UnrecoverableException => {
-                eprintln!("[vCPU {}] UNRECOVERABLE EXCEPTION!", self.cpu_id);
                 self.dump_unrecoverable_exception();
                 warn!("WHP vCPU {} exited with unrecoverable exception", self.cpu_id);
                 return Err(Error::UnsupportedExit(exit));
             }
             VcpuExitReason::InvalidVpRegisterValue => {
-                eprintln!("[vCPU {}] INVALID VP REGISTER VALUE!", self.cpu_id);
                 warn!("WHP vCPU {} had invalid VP register value", self.cpu_id);
                 return Err(Error::UnsupportedExit(exit));
             }
             VcpuExitReason::UnsupportedFeature => {
-                eprintln!("[vCPU {}] UNSUPPORTED FEATURE!", self.cpu_id);
                 warn!("WHP vCPU {} encountered unsupported feature", self.cpu_id);
                 return Err(Error::UnsupportedExit(exit));
             }
             VcpuExitReason::Unknown(code) => {
-                eprintln!("[vCPU {}] UNKNOWN EXIT CODE: 0x{:x}", self.cpu_id, code);
+                warn!("WHP vCPU {} unknown exit code: 0x{:x}", self.cpu_id, code);
                 return Err(Error::UnsupportedExit(exit));
             }
         }
@@ -932,7 +925,6 @@ impl Vcpu {
             .spawn(move || self.run_loop(event_receiver, response_sender))
             .map_err(Error::VcpuSpawn)?;
 
-        eprintln!("[vCPU {}] started", cpu_id);
         Ok(VcpuHandle::new(event_sender, response_receiver, vcpu_thread))
     }
 
@@ -966,24 +958,6 @@ impl Vcpu {
         event_receiver: Receiver<VcpuEvent>,
         response_sender: Sender<VcpuResponse>,
     ) {
-        eprintln!("[vCPU {}] THREAD STARTED - entering run loop", self.cpu_id);
-
-        if let Ok([cs, cr0, efer]) = self.whp_vcpu.get_registers([
-            WHvX64RegisterCs,
-            WHvX64RegisterCr0,
-            WHvX64RegisterEfer,
-        ]) {
-            let s = unsafe { cs.Segment };
-            eprintln!(
-                "[vCPU {}] PRE-RUN state: CS sel=0x{:04x} attr=0x{:04x}  cr0=0x{:016x}  efer=0x{:016x}",
-                self.cpu_id,
-                s.Selector,
-                unsafe { s.Anonymous.Anonymous._bitfield },
-                unsafe { cr0.Reg64 },
-                unsafe { efer.Reg64 },
-            );
-        }
-
         loop {
             let handlers = DeviceHandlers {
                 mmio_bus: self.mmio_bus.clone().unwrap_or_default(),
@@ -993,13 +967,13 @@ impl Vcpu {
             match self.run() {
                 Ok(exit) => {
                     if self.handle_exit(exit, &handlers).is_err() {
-                        eprintln!("[vCPU {}] Exit handling failed, exiting thread", self.cpu_id);
+                        error!("[vCPU {}] Exit handling failed, exiting thread", self.cpu_id);
                         let _ = response_sender.send(VcpuResponse::Exited(1));
                         break;
                     }
                 }
                 Err(e) => {
-                    eprintln!("[vCPU {}] Run failed: {:?}, exiting thread", self.cpu_id, e);
+                    error!("[vCPU {}] Run failed: {:?}, exiting thread", self.cpu_id, e);
                     let _ = response_sender.send(VcpuResponse::Exited(1));
                     break;
                 }
@@ -1007,23 +981,18 @@ impl Vcpu {
 
             match event_receiver.try_recv() {
                 Ok(VcpuEvent::Pause) => {
-                    eprintln!("[vCPU {}] Pausing", self.cpu_id);
                     let _ = response_sender.send(VcpuResponse::Paused);
                 }
                 Ok(VcpuEvent::Resume) => {
-                    eprintln!("[vCPU {}] Resuming", self.cpu_id);
                     let _ = response_sender.send(VcpuResponse::Resumed);
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
-                    eprintln!("[vCPU {}] Event channel disconnected, exiting thread", self.cpu_id);
                     let _ = response_sender.send(VcpuResponse::Exited(0));
                     break;
                 }
             }
         }
-        
-        eprintln!("[vCPU {}] THREAD EXITING", self.cpu_id);
     }
 
     /// Returns the guest CPU index.

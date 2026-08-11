@@ -110,6 +110,32 @@ impl EventFd {
         }
     }
 
+    /// Like [`read`](Self::read), but always blocks until signaled regardless of the
+    /// `EFD_NONBLOCK` flag this `EventFd` was created with. Used to bridge a device's
+    /// "please raise my interrupt" eventfd to an actual interrupt injection call on a
+    /// dedicated thread — the Windows equivalent of what KVM's irqfd does in-kernel on
+    /// Linux, which WHP has no equivalent primitive for.
+    pub fn wait_and_drain(&self) -> result::Result<u64, io::Error> {
+        loop {
+            {
+                let mut counter = self.inner.counter.lock().unwrap();
+                if *counter > 0 {
+                    let val = *counter;
+                    *counter = 0;
+                    unsafe {
+                        ResetEvent(self.inner.event);
+                    }
+                    return Ok(val);
+                }
+            } // Lock is dropped here before blocking so writers can make progress!
+
+            let ret = unsafe { WaitForSingleObject(self.inner.event, INFINITE) };
+            if ret != WAIT_OBJECT_0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+
     pub fn try_clone(&self) -> result::Result<EventFd, io::Error> {
         Ok(EventFd {
             inner: Arc::clone(&self.inner),

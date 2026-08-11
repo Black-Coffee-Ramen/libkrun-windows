@@ -1,6 +1,5 @@
 // Copyright 2019 Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
-use whp::WhpVcpu;
 #[derive(Debug)]
 /// MSR related errors.
 pub enum Error {

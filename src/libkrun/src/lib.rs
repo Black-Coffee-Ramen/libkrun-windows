@@ -25,6 +25,7 @@ use std::convert::TryInto;
 use std::env;
 use std::ffi::CString;
 use std::ffi::{CStr, c_void};
+#[cfg(unix)]
 use std::fs::File;
 use std::io::IsTerminal;
 #[cfg(target_os = "linux")]
@@ -41,8 +42,6 @@ use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
 use utils::eventfd::EventFd;
-#[cfg(target_os = "windows")]
-use utils::windows::AsRawFd;
 #[cfg(target_os = "windows")]
 use utils::windows::SendHandle;
 use vmm::resources::{
@@ -438,6 +437,20 @@ fn with_cfg(ctx_id: u32, f: impl FnOnce(&mut ContextConfig) -> i32) -> i32 {
 
 static CTX_MAP: Lazy<Mutex<HashMap<u32, ContextConfig>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 static CTX_IDS: AtomicI32 = AtomicI32::new(0);
+
+/// Handles to VMs currently running inside `krun_start_enter`, keyed by
+/// `ctx_id`. `CTX_MAP` only holds a context's config *before* start (its
+/// entry is removed as soon as `krun_start_enter` begins), and the running
+/// `Vmm` otherwise only exists as a local variable on `krun_start_enter`'s
+/// own call stack for the VM's whole lifetime -- so there is normally no way
+/// to reach it from outside. This registry exists purely so a host-level
+/// Ctrl+C/console-close handler (installed by the caller, e.g. krun-bin) can
+/// call `krun_flush_disks` to flush attached virtio-blk disks before the
+/// process is torn down; see `Vmm::flush_all_disks` for what it does and does
+/// not guarantee.
+#[cfg(all(target_os = "windows", feature = "blk"))]
+static RUNNING_VMMS: Lazy<Mutex<HashMap<u32, std::sync::Arc<Mutex<vmm::Vmm>>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 
 fn log_level_to_filter_str(level: u32) -> &'static str {
     match level {
@@ -851,7 +864,7 @@ const NET_ALL_FEATURES: u32 = NET_FEATURE_CSUM
 
 #[allow(clippy::missing_safety_doc)]
 #[unsafe(no_mangle)]
-#[cfg(feature = "net")]
+#[cfg(all(unix, feature = "net"))]
 pub unsafe extern "C" fn krun_add_net_unixstream(
     ctx_id: u32,
     c_path: *const c_char,
@@ -912,7 +925,7 @@ pub unsafe extern "C" fn krun_add_net_unixstream(
 
 #[allow(clippy::missing_safety_doc)]
 #[unsafe(no_mangle)]
-#[cfg(feature = "net")]
+#[cfg(all(unix, feature = "net"))]
 pub unsafe extern "C" fn krun_add_net_unixgram(
     ctx_id: u32,
     c_path: *const c_char,
@@ -1040,6 +1053,47 @@ pub unsafe extern "C" fn krun_add_net_tap(
     _flags: u32,
 ) -> i32 {
     -libc::EINVAL
+}
+
+/// Adds an independent virtio-net device backed by an in-process userspace
+/// NAT (Windows only): no external proxy process, no driver install, no
+/// admin rights required. The guest self-configures via DHCP.
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+#[cfg(all(windows, feature = "net"))]
+pub unsafe extern "C" fn krun_add_net_usernat(
+    ctx_id: u32,
+    c_mac: *const u8,
+    features: u32,
+    flags: u32,
+) -> i32 {
+    unsafe {
+        let mac: [u8; 6] = match slice::from_raw_parts(c_mac, 6).try_into() {
+            Ok(m) => m,
+            Err(_) => return -libc::EINVAL,
+        };
+
+        if (features & !NET_ALL_FEATURES) != 0 {
+            return -libc::EINVAL;
+        }
+
+        if (flags & !NET_FLAG_DHCP_CLIENT) != 0 {
+            return -libc::EINVAL;
+        }
+        let enable_dhcp_client: bool = flags & NET_FLAG_DHCP_CLIENT != 0;
+
+        match CTX_MAP.lock().unwrap().entry(ctx_id) {
+            Entry::Occupied(mut ctx_cfg) => {
+                let cfg = ctx_cfg.get_mut();
+                create_virtio_net(cfg, VirtioNetBackend::UserNat, mac, features);
+                if enable_dhcp_client {
+                    cfg.vmr.dhcp_client = true;
+                }
+            }
+            Entry::Vacant(_) => return -libc::ENOENT,
+        }
+        KRUN_SUCCESS
+    }
 }
 
 #[allow(clippy::missing_safety_doc)]
@@ -2296,6 +2350,7 @@ pub unsafe extern "C" fn krun_set_kernel(
             3 => KernelFormat::ImageBz2,
             4 => KernelFormat::ImageGz,
             5 => KernelFormat::ImageZstd,
+            6 => KernelFormat::BzImage,
             _ => {
                 return -libc::EINVAL;
             }
@@ -3094,8 +3149,6 @@ pub unsafe extern "C" fn krun_set_kernel_console(ctx_id: u32, console_id: *const
 #[unsafe(no_mangle)]
 #[allow(unreachable_code)]
 pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
-    eprintln!("[krun_start_enter] ENTERED");
-    
     #[cfg(target_os = "linux")]
     {
         let prname = match env::var("HOSTNAME") {
@@ -3127,11 +3180,11 @@ pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
     {
         if let Some(ref krunfw) = ctx_cfg.krunfw {
             if let Err(err) = unsafe { load_krunfw_payload(krunfw, &mut ctx_cfg.vmr) } {
-                eprintln!("Can't load libkrunfw symbols: {err}");
+                error!("Can't load libkrunfw symbols: {err}");
                 return -libc::ENOENT;
             }
         } else {
-            eprintln!("Couldn't find or load {KRUNFW_NAME}");
+            error!("Couldn't find or load {KRUNFW_NAME}");
             return -libc::ENOENT;
         }
     }
@@ -3211,8 +3264,6 @@ pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
 
     let (sender, _receiver) = unbounded();
 
-    eprintln!("[krun_start_enter] build_microvm returned, starting threads...");
-
     // Unified build_microvm call for all platforms
     let _vmm = match vmm::builder::build_microvm(
         &ctx_cfg.vmr,
@@ -3220,17 +3271,12 @@ pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
         ctx_cfg.shutdown_efd,
         sender,
     ) {
-        Ok(vmm) => {
-            eprintln!("[krun_start_enter] build_microvm succeeded, vmm pointer: {:p}", &vmm);
-            vmm
-        }
+        Ok(vmm) => vmm,
         Err(e) => {
-            eprintln!("[krun_start_enter] build_microvm FAILED: {:?}", e);
+            error!("build_microvm failed: {:?}", e);
             return -libc::EINVAL;
         }
     };
-
-    eprintln!("[krun_start_enter] build_microvm completed successfully");
 
     #[cfg(target_os = "macos")]
     if ctx_cfg.gpu_virgl_flags.is_some() {
@@ -3248,10 +3294,47 @@ pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
     // Windows path: wait for vCPUs and return.
     #[cfg(target_os = "windows")]
     {
-        eprintln!("[krun_start_enter] Starting vCPU threads...");
         _vmm.lock().unwrap().start_pit_timer();
-        _vmm.lock().unwrap().wait_for_vcpus();
-        eprintln!("[krun_start_enter] all vCPUs exited");
+
+        // Make this VM reachable by ctx_id from `krun_flush_disks`, so a
+        // host-level Ctrl+C/console-close handler installed by the caller
+        // has something to flush before the process dies. See `RUNNING_VMMS`
+        // for why this registry is needed at all.
+        #[cfg(feature = "blk")]
+        RUNNING_VMMS
+            .lock()
+            .unwrap()
+            .insert(ctx_id, _vmm.clone());
+
+        // `wait_for_vcpus()` blocks on `mpsc::Receiver::recv()` (Send-safe), so it
+        // can run on its own thread; `EventManager` holds raw IOCP/OVERLAPPED
+        // pointers that aren't `Send`, so it has to stay on this thread instead.
+        // Signal completion back here so this function still blocks until the
+        // guest halts, matching its documented (and non-Windows) behavior.
+        let vcpus_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let vcpus_done_bg = vcpus_done.clone();
+        let vmm_bg = _vmm.clone();
+        std::thread::spawn(move || {
+            vmm_bg.lock().unwrap().wait_for_vcpus();
+            vcpus_done_bg.store(true, std::sync::atomic::Ordering::Release);
+        });
+
+        // Drive the event loop (epoll-equivalent readiness polling) on this
+        // thread until the vCPUs exit. Without this, `Serial::process()` —
+        // which reads bytes off the console's input handle into the guest's
+        // UART RX buffer — is never invoked at all: console/serial *output*
+        // worked without it because printk polls the UART registers directly,
+        // but keyboard *input* depends entirely on this loop running.
+        while !vcpus_done.load(std::sync::atomic::Ordering::Acquire) {
+            if let Err(e) = event_manager.run_with_timeout(50) {
+                error!("Error in EventManager loop: {e:?}");
+                break;
+            }
+        }
+
+        #[cfg(feature = "blk")]
+        RUNNING_VMMS.lock().unwrap().remove(&ctx_id);
+
         KRUN_SUCCESS
     }
 
@@ -3270,6 +3353,33 @@ pub extern "C" fn krun_start_enter(ctx_id: u32) -> i32 {
     }
 }
 
+/// Best-effort flush + sync of every attached virtio-blk disk belonging to
+/// the running VM identified by `ctx_id`, without any guest cooperation.
+///
+/// Meant to be called from a host-level Ctrl+C/console-close handler (e.g.
+/// `SetConsoleCtrlHandler` in the caller): on Windows, a process with no such
+/// handler installed is torn down immediately via the OS's default action on
+/// CTRL_C_EVENT/CTRL_CLOSE_EVENT, which skips Rust's normal `Drop` glue
+/// entirely (the `Writeback`-cache `Drop for DiskProperties` flush only ever
+/// runs on a clean, cooperative shutdown). This function is the caller's only
+/// way to force durability of already-completed writes on that path.
+///
+/// It does NOT stop or wait for a write the block worker thread is actively
+/// issuing at the moment this is called, and it does NOT flush the guest's
+/// own filesystem journal state -- only a real guest-cooperative shutdown
+/// (which this VM has no mechanism for) could guarantee that. Safe to call
+/// at any point after `krun_start_enter` for `ctx_id` has begun; a no-op if
+/// that VM isn't currently running or has no block devices attached.
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+#[cfg(all(target_os = "windows", feature = "blk"))]
+pub extern "C" fn krun_flush_disks(ctx_id: u32) -> i32 {
+    let Some(vmm) = RUNNING_VMMS.lock().unwrap().get(&ctx_id).cloned() else {
+        return -libc::ENOENT;
+    };
+    vmm.lock().unwrap().flush_all_disks();
+    KRUN_SUCCESS
+}
 
 #[cfg(feature = "aws-nitro")]
 #[unsafe(no_mangle)]

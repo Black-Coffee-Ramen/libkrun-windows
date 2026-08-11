@@ -1,18 +1,31 @@
 use std::io;
+#[cfg(unix)]
 use std::os::fd::RawFd;
+#[cfg(windows)]
+use utils::windows::RawFd;
 
 #[allow(dead_code)]
 #[derive(Debug)]
 pub enum ConnectError {
+    #[cfg(unix)]
     InvalidAddress(nix::Error),
+    #[cfg(unix)]
     CreateSocket(nix::Error),
+    #[cfg(unix)]
     Binding(nix::Error),
+    #[cfg(unix)]
     SendingMagic(nix::Error),
     // Tap backend errors.
+    #[cfg(unix)]
     OpenNetTun(nix::Error),
+    #[cfg(unix)]
     TunSetIff(io::Error),
+    #[cfg(unix)]
     TunSetVnetHdrSz(io::Error),
+    #[cfg(unix)]
     TunSetOffload(io::Error),
+    #[cfg(windows)]
+    UserNat(io::Error),
 }
 
 #[allow(dead_code)]
@@ -21,7 +34,10 @@ pub enum ReadError {
     /// Nothing was written
     NothingRead,
     /// Another internal error occurred
+    #[cfg(unix)]
     Internal(nix::Error),
+    #[cfg(windows)]
+    Internal(io::Error),
 }
 
 #[allow(dead_code)]
@@ -34,7 +50,10 @@ pub enum WriteError {
     /// Passt doesnt seem to be running (received EPIPE)
     ProcessNotRunning,
     /// Another internal error occurred
+    #[cfg(unix)]
     Internal(nix::Error),
+    #[cfg(windows)]
+    Internal(io::Error),
 }
 
 pub trait NetBackend {

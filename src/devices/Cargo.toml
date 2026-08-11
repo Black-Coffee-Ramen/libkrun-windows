@@ -68,6 +68,15 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Console",
     "Win32_System_Memory",
     "Win32_System_Threading",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
 ] }
+# Only the `wire` module (packet parsing/serialization) is used, not the
+# iface/socket layers: those model smoltcp itself as a single TCP/IP
+# endpoint, not a router that terminates connections addressed to
+# arbitrary destinations, which is what NAT for the guest requires. The
+# NAT connection tracking and simplified TCP state machine are hand-rolled
+# in usernat.rs on top of these wire types.
+smoltcp = { version = "0.13", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "socket-icmp"] }

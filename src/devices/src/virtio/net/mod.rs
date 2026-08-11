@@ -13,10 +13,16 @@ pub static QUEUE_CONFIG: [QueueConfig; NUM_QUEUES] = [QueueConfig::new(QUEUE_SIZ
 
 mod backend;
 pub mod device;
+#[cfg(windows)]
+mod icmp_win;
 #[cfg(target_os = "linux")]
 mod tap;
+#[cfg(unix)]
 mod unixgram;
+#[cfg(unix)]
 mod unixstream;
+#[cfg(windows)]
+mod usernat;
 mod worker;
 
 // https://docs.oasis-open.org/virtio/virtio/v1.1/csprd01/virtio-v1.1-csprd01.html#x1-2050006

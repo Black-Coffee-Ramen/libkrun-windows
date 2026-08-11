@@ -64,6 +64,8 @@ use crossbeam_channel::Sender;
 #[cfg(all(any(target_arch = "aarch64", target_arch = "riscv64"), not(target_os = "windows")))]
 use devices::fdt;
 use devices::legacy::IrqChip;
+#[cfg(all(target_os = "windows", feature = "blk"))]
+use devices::virtio::AsAny;
 use devices::virtio::VmmExitObserver;
 use devices::{BusDevice, DeviceType};
 use kernel::cmdline::Cmdline as KernelCmdline;
@@ -223,6 +225,8 @@ pub struct Vmm {
     exit_code: Arc<AtomicI32>,
     #[cfg(target_os = "windows")]
     pit_timer: Option<vstate::PitTimerHandle>,
+    #[cfg(target_os = "windows")]
+    intc: Option<devices::legacy::IrqChip>,
 
     // Guest VM devices.
     mmio_device_manager: MMIODeviceManager,
@@ -303,7 +307,54 @@ impl Vmm {
     /// vCPUs are running.
     #[cfg(target_os = "windows")]
     pub fn start_pit_timer(&mut self) {
-        self.pit_timer = Some(self.vm.start_pit_timer(0));
+        if let Some(intc) = &self.intc {
+            self.pit_timer = Some(self.vm.start_pit_timer(0, intc.clone()));
+        }
+    }
+
+    /// Best-effort flush + sync of every attached virtio-blk disk's
+    /// already-completed writes to the host file, without any guest
+    /// cooperation. Meant to be called from a host-level Ctrl+C/console-close
+    /// handler, which is the only chance to do this at all on that path:
+    /// Windows has no registered handler by default, so the OS's default
+    /// action (`ExitProcess`) tears the process down without running Rust's
+    /// normal `Drop` glue. This does NOT stop or wait for a write already
+    /// in-flight on the block worker thread at the exact moment of the
+    /// signal -- only a real guest-cooperative shutdown could do that.
+    #[cfg(all(target_os = "windows", feature = "blk"))]
+    pub fn flush_all_disks(&self) {
+        let block_ids: Vec<String> = self
+            .mmio_device_manager
+            .get_device_info()
+            .keys()
+            .filter_map(|(device_type, id)| {
+                (*device_type == DeviceType::Virtio(devices::virtio::TYPE_BLOCK))
+                    .then(|| id.clone())
+            })
+            .collect();
+
+        fn as_mmio_transport(dev: &dyn BusDevice) -> Option<&devices::virtio::MmioTransport> {
+            dev.as_any().downcast_ref()
+        }
+        fn as_block(dev: &dyn devices::virtio::VirtioDevice) -> Option<&devices::virtio::Block> {
+            dev.as_any().downcast_ref()
+        }
+
+        for id in block_ids {
+            let Some(bus_device) = self.get_bus_device(DeviceType::Virtio(devices::virtio::TYPE_BLOCK), &id) else {
+                continue;
+            };
+            let bus_guard = bus_device.lock().unwrap();
+            let Some(transport) = as_mmio_transport(&*bus_guard) else {
+                continue;
+            };
+            let virtio_device = transport.device();
+            let locked = virtio_device.lock().unwrap();
+            if let Some(block) = as_block(&*locked) {
+                info!("Flushing virtio-blk device {id} before exit");
+                block.flush();
+            }
+        }
     }
 
     /// Configures the system for boot.
@@ -314,6 +365,7 @@ impl Vmm {
         initrd: &Option<InitrdConfig>,
         _smbios_oem_strings: &Option<Vec<String>>,
         _pvh: bool,
+        #[allow(unused_variables)] bzimage_header: Option<&[u8]>,
     ) -> Result<()> {
         #[cfg(target_arch = "x86_64")]
         {
@@ -331,6 +383,7 @@ impl Vmm {
                 initrd,
                 vcpus.len() as u8,
                 _pvh,
+                bzimage_header,
             )
             .map_err(Error::ConfigureSystem)?;
         }

@@ -4,7 +4,6 @@
 use crate::x86_64::msr::{MTRR_ENABLE, MTRR_MEM_TYPE_WB};
 
 pub use super::super::msr::Error;
-use whp::WhpVcpu;  // Added import
 use windows_sys::Win32::System::Hypervisor::{
     WHV_REGISTER_NAME, WHvX64RegisterCstar, WHvX64RegisterLstar, WHvX64RegisterMsrMtrrDefType,
     WHvX64RegisterSfmask, WHvX64RegisterStar, WHvX64RegisterSysenterCs, WHvX64RegisterSysenterEip,
@@ -29,22 +28,6 @@ const REGISTERS: [(WHV_REGISTER_NAME, u64); 9] = [
 /// Configure MSRs via the WHP API.
 pub fn setup_msrs(vcpu: &whp::WhpVcpu) -> Result<()> {
     vcpu.set_registers64(REGISTERS).map_err(Error::SetMsrsWhp)?;
-
-    let actual = vcpu
-        .get_registers64(REGISTERS.map(|(name, _)| name))
-        .map_err(Error::SetMsrsWhp)?;
-    eprintln!(
-        "[WHP msr] sysenter_cs=0x{:016x} sysenter_esp=0x{:016x} sysenter_eip=0x{:016x} star=0x{:016x} cstar=0x{:016x} sfmask=0x{:016x} lstar=0x{:016x} tsc=0x{:016x} mtrr_def_type=0x{:016x}",
-        actual[0],
-        actual[1],
-        actual[2],
-        actual[3],
-        actual[4],
-        actual[5],
-        actual[6],
-        actual[7],
-        actual[8],
-    );
 
     Ok(())
 }

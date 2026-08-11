@@ -9,9 +9,11 @@ use super::super::layout::{
 };
 pub use super::super::regs::Error;
 use super::super::regs::{
-    BootSegments, BOOT_GDT_OFFSET, EFER_LMA, EFER_LME, X86_CR0_PE,
+    BootSegments, BOOT_GDT_OFFSET, EFER_LME, X86_CR0_PE,
     compute_page_tables,
 };
+#[cfg(test)]
+use super::super::regs::EFER_LMA;
 use whp::WhpVcpu;  // Added import
 use windows_sys::Win32::System::Hypervisor::*;
 
@@ -84,11 +86,6 @@ fn setup_pvh_start_info(mem: &GuestMemoryMmap, vcpu: &WhpVcpu) -> Result<()> {
     vcpu.set_registers64([(WHvX64RegisterRbx, PVH_START_INFO_OFFSET)])
         .map_err(Error::SetWhpRegisters)?;
 
-    eprintln!(
-        "[WHP regs] PVH hvm_start_info written at 0x{PVH_START_INFO_OFFSET:x}, memmap at 0x{PVH_MEMMAP_OFFSET:x} (0..0x{:x}), EBX set",
-        memmap.size,
-    );
-
     Ok(())
 }
 
@@ -105,9 +102,6 @@ pub fn setup_regs(vcpu: &whp::WhpVcpu, boot_ip: u64) -> Result<()> {
         } else {
             boot_ip
         };
-        eprintln!(
-            "[WHP regs] BSP requested boot_ip=0x{boot_ip:016x} entry_ip=0x{entry_ip:016x} rsi_boot_params=0x{ZERO_PAGE_START:016x}"
-        );
         vcpu.set_registers64([
             (WHvX64RegisterRflags, 0x0000_0000_0000_0002u64),
             (WHvX64RegisterRip, entry_ip),
@@ -117,29 +111,6 @@ pub fn setup_regs(vcpu: &whp::WhpVcpu, boot_ip: u64) -> Result<()> {
         ])
         .map_err(Error::SetWhpRegisters)?;
 
-        let [rflags, rip, rsp, rbp, rsi] = vcpu
-            .get_registers64([
-                WHvX64RegisterRflags,
-                WHvX64RegisterRip,
-                WHvX64RegisterRsp,
-                WHvX64RegisterRbp,
-                WHvX64RegisterRsi,
-            ])
-            .map_err(Error::GetWhpRegisters)?;
-        eprintln!(
-            "[WHP regs] BSP base rflags=0x{rflags:016x} rip=0x{rip:016x} rsp=0x{rsp:016x} rbp=0x{rbp:016x} rsi=0x{rsi:016x}"
-        );
-        if rip != entry_ip {
-            eprintln!(
-                "[WHP regs] WARNING: BSP RIP is 0x{rip:016x}, not entry_ip 0x{entry_ip:016x}"
-            );
-        }
-        if rsi != ZERO_PAGE_START {
-            eprintln!(
-                "[WHP regs] WARNING: RSI boot_params is 0x{rsi:016x}, expected 0x{ZERO_PAGE_START:016x}"
-            );
-        }
-
         Ok(())
     } else {
         let rip = if cfg!(feature = "tee") {
@@ -148,23 +119,11 @@ pub fn setup_regs(vcpu: &whp::WhpVcpu, boot_ip: u64) -> Result<()> {
             AP_TRAMPOLINE_START
         };
 
-        eprintln!(
-            "[WHP regs] AP{} requested rip=0x{rip:016x}",
-            vcpu.index()
-        );
         vcpu.set_registers64([
             (WHvX64RegisterRflags, 0x0000_0000_0000_0002u64),
             (WHvX64RegisterRip, rip),
         ])
         .map_err(Error::SetWhpRegisters)?;
-
-        let [rflags, actual_rip] = vcpu
-            .get_registers64([WHvX64RegisterRflags, WHvX64RegisterRip])
-            .map_err(Error::GetWhpRegisters)?;
-        eprintln!(
-            "[WHP regs] AP{} base rflags=0x{rflags:016x} rip=0x{actual_rip:016x}",
-            vcpu.index()
-        );
 
         Ok(())
     }
@@ -190,40 +149,6 @@ pub fn setup_sregs(mem: &GuestMemoryMmap, vcpu: &whp::WhpVcpu, pvh: bool) -> Res
 
     let segs = compute_windows_boot_segments(mem)?;
     let pt = compute_page_tables(mem)?;
-    let pml4e: u64 = mem
-        .read_obj(GuestAddress(pt.cr3))
-        .map_err(|_| Error::WritePML4Address)?;
-    let pdpte: u64 = mem
-        .read_obj(GuestAddress(0xa000))
-        .map_err(|_| Error::WritePDPTEAddress)?;
-    let pde_0: u64 = mem
-        .read_obj(GuestAddress(0xb000))
-        .map_err(|_| Error::WritePDEAddress)?;
-    let kernel_pde_addr = 0xb000 + ((0x0100_0000u64 >> 21) * 8);
-    let kernel_pde: u64 = mem
-        .read_obj(GuestAddress(kernel_pde_addr))
-        .map_err(|_| Error::WritePDEAddress)?;
-    eprintln!(
-        "[WHP regs] BSP GDT base=0x{:016x} limit=0x{:04x} CS selector=0x{:04x} base=0x{:016x} limit=0x{:08x} type=0x{:x} l={} db={} present={}",
-        segs.gdt_base,
-        segs.gdt_limit,
-        segs.code_seg.selector,
-        segs.code_seg.base,
-        segs.code_seg.limit,
-        segs.code_seg.type_,
-        segs.code_seg.l,
-        segs.code_seg.db,
-        segs.code_seg.present,
-    );
-    if segs.code_seg.l != 0 || segs.code_seg.db != 1 {
-        eprintln!(
-            "[WHP regs] WARNING: CS is not a 32-bit protected-mode code segment for startup_32"
-        );
-    }
-    eprintln!(
-        "[WHP regs] BSP page tables cr3=0x{:016x} pml4e=0x{pml4e:016x} pdpte=0x{pdpte:016x} pde[0]=0x{pde_0:016x} pde[kernel@0x01000000]=0x{kernel_pde:016x}",
-        pt.cr3
-    );
 
     let to_segment = |seg: &SegmentDescriptor| -> WHV_REGISTER_VALUE {
         let mut v: WHV_REGISTER_VALUE = unsafe { std::mem::zeroed() };
@@ -286,38 +211,6 @@ pub fn setup_sregs(mem: &GuestMemoryMmap, vcpu: &whp::WhpVcpu, pvh: bool) -> Res
         (WHvX64RegisterEfer, to_reg64(new_efer)),
     ])
     .map_err(Error::SetWhpRegisters)?;
-
-    let [actual_cr0, actual_cr3, actual_cr4, actual_efer] = vcpu
-        .get_registers64([
-            WHvX64RegisterCr0,
-            WHvX64RegisterCr3,
-            WHvX64RegisterCr4,
-            WHvX64RegisterEfer,
-        ])
-        .map_err(Error::GetWhpRegisters)?;
-    eprintln!(
-        "[WHP regs] BSP control cr0=0x{actual_cr0:016x} cr3=0x{actual_cr3:016x} cr4=0x{actual_cr4:016x} efer=0x{actual_efer:016x}"
-    );
-    eprintln!(
-        "[WHP regs] BSP control bits cr0.PE={} cr0.PG={} cr4.PAE={} efer.LME={} efer.LMA={}",
-        actual_cr0 & super::super::regs::X86_CR0_PE != 0,
-        actual_cr0 & super::super::regs::X86_CR0_PG != 0,
-        actual_cr4 & super::super::regs::X86_CR4_PAE != 0,
-        actual_efer & EFER_LME != 0,
-        actual_efer & EFER_LMA != 0,
-    );
-
-    let [cs_readback] = vcpu
-        .get_registers([WHvX64RegisterCs])
-        .map_err(Error::GetWhpRegisters)?;
-    let cs_seg = unsafe { cs_readback.Segment };
-    eprintln!(
-        "[WHP regs] BSP CS readback immediately after set: sel=0x{:04x} base=0x{:016x} limit=0x{:08x} attr=0x{:04x}",
-        cs_seg.Selector,
-        cs_seg.Base,
-        cs_seg.Limit,
-        unsafe { cs_seg.Anonymous.Anonymous._bitfield },
-    );
 
     Ok(())
 }

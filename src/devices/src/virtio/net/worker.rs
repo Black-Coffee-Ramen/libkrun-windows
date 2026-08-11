@@ -1,8 +1,12 @@
 use crate::virtio::net::backend::ConnectError;
 #[cfg(target_os = "linux")]
 use crate::virtio::net::tap::Tap;
+#[cfg(unix)]
 use crate::virtio::net::unixgram::Unixgram;
+#[cfg(unix)]
 use crate::virtio::net::unixstream::Unixstream;
+#[cfg(windows)]
+use crate::virtio::net::usernat::UserNat;
 use crate::virtio::net::{MAX_BUFFER_SIZE, QUEUE_SIZE};
 use crate::virtio::{DeviceQueue, InterruptTransport};
 
@@ -12,10 +16,13 @@ use super::device::{FrontendError, RxError, TxError, VirtioNetBackend};
 
 #[cfg(target_os = "macos")]
 use std::os::fd::RawFd;
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::thread;
 use std::{cmp, result};
 use utils::epoll::{ControlOperation, Epoll, EpollEvent, EventSet};
+#[cfg(windows)]
+use utils::windows::AsRawFd;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 pub struct NetWorker {
@@ -46,27 +53,35 @@ impl NetWorker {
         cfg_backend: VirtioNetBackend,
     ) -> Result<Self, ConnectError> {
         let backend = match cfg_backend {
+            #[cfg(unix)]
             VirtioNetBackend::UnixstreamFd(fd) => {
                 // SAFETY: we need to trust that the library user has configured
                 // the backend with a healthy file descriptor.
                 let owned_fd = unsafe { OwnedFd::from_raw_fd(fd) };
                 Box::new(Unixstream::new(owned_fd)) as Box<dyn NetBackend + Send>
             }
+            #[cfg(unix)]
             VirtioNetBackend::UnixstreamPath(path) => {
                 Box::new(Unixstream::open(path)?) as Box<dyn NetBackend + Send>
             }
+            #[cfg(unix)]
             VirtioNetBackend::UnixgramFd(fd) => {
                 // SAFETY: we need to trust that the library user has configured
                 // the backend with a healthy file descriptor.
                 let owned_fd = unsafe { OwnedFd::from_raw_fd(fd) };
                 Box::new(Unixgram::new(owned_fd)) as Box<dyn NetBackend + Send>
             }
+            #[cfg(unix)]
             VirtioNetBackend::UnixgramPath(path, vfkit_magic) => {
                 Box::new(Unixgram::open(path, vfkit_magic)?) as Box<dyn NetBackend + Send>
             }
             #[cfg(target_os = "linux")]
             VirtioNetBackend::Tap(tap_name) => {
                 Box::new(Tap::new(tap_name, _vnet_features)?) as Box<dyn NetBackend + Send>
+            }
+            #[cfg(windows)]
+            VirtioNetBackend::UserNat => {
+                Box::new(UserNat::new()?) as Box<dyn NetBackend + Send>
             }
         };
 
@@ -146,9 +161,6 @@ impl NetWorker {
                                     log::error!(
                                         "Got {event_set:?} on backend fd, virtio-net will stop working"
                                     );
-                                    eprintln!(
-                                        "LIBKRUN VIRTIO-NET FATAL: Backend process seems to have quit or crashed! Networking is now disabled!"
-                                    );
                                 } else {
                                     if event_set.contains(EventSet::IN) {
                                         self.process_backend_socket_readable()
@@ -157,6 +169,25 @@ impl NetWorker {
                                     if event_set.contains(EventSet::OUT) {
                                         self.process_backend_socket_writeable()
                                     }
+
+                                    // The Windows epoll shim never auto-rearms an
+                                    // EDGE_TRIGGERED watch (unlike real edge-triggered
+                                    // epoll/kqueue on Linux/macOS, which re-detects new
+                                    // edges on the kernel socket buffer on its own): it
+                                    // fires once and then goes permanently dead unless
+                                    // explicitly re-armed here.
+                                    #[cfg(windows)]
+                                    let _ = epoll.ctl(
+                                        ControlOperation::Modify,
+                                        backend_socket,
+                                        &EpollEvent::new(
+                                            EventSet::IN
+                                                | EventSet::OUT
+                                                | EventSet::EDGE_TRIGGERED
+                                                | EventSet::READ_HANG_UP,
+                                            backend_socket as u64,
+                                        ),
+                                    );
                                 }
                             }
                             #[cfg(target_os = "macos")]

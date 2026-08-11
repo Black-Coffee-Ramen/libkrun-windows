@@ -22,9 +22,14 @@ pub const INITRD_SEV_START: u64 = 0xa00000;
 /// Start of the high memory.
 pub const HIMEM_START: u64 = 0x0010_0000; //1 MB.
 
-// Typically, on x86 systems 16 IRQs are used (0-15).
+// Typically, on x86 systems 16 IRQs are used (0-15). IRQs 0/1/2 (PIT/kbd/
+// cascade), 3/4 (COM2/COM1, used by our serial ports), and 8 (the legacy
+// CMOS RTC's alarm/periodic IRQ, requested by the guest's `rtc_cmos` driver
+// regardless of whether this device model ever raises it) are all live on
+// this platform, so virtio IRQs start past all of them to avoid a
+// `genirq: Flags mismatch` collision with the RTC.
 /// First usable IRQ ID for virtio device interrupts on x86_64.
-pub const IRQ_BASE: u32 = 5;
+pub const IRQ_BASE: u32 = 9;
 /// Last usable IRQ ID for virtio device interrupts on x86_64.
 pub const IRQ_MAX: u32 = 15;
 

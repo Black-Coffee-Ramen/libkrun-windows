@@ -5,6 +5,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the THIRD-PARTY file.
 
+/// Minimal ACPI tables (RSDP/XSDT/FADT/DSDT/MADT) so guests without legacy MP-table
+/// support (`CONFIG_X86_MPPARSE=n`, increasingly common) can discover a working
+/// IOAPIC/LAPIC timer route.
+pub mod acpi;
 mod gdt;
 /// Contains logic for setting up Advanced Programmable Interrupt Controller (local version).
 pub mod interrupts;
@@ -26,14 +30,13 @@ use std::mem::MaybeUninit;
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 
-use whp::WhpVcpu;
 use crate::x86_64::layout::{EBDA_START, FIRST_ADDR_PAST_32BITS, MMIO_MEM_START};
 #[cfg(feature = "tee")]
 use crate::x86_64::layout::{FIRMWARE_SIZE, FIRMWARE_START};
 use crate::{ArchMemoryInfo, InitrdConfig};
 #[cfg(all(not(feature = "tee"), target_os = "linux"))]
 use arch_gen::x86::bootparam::E820_RESERVED;
-use arch_gen::x86::bootparam::{E820_RAM, boot_params};
+use arch_gen::x86::bootparam::{E820_RAM, boot_params, setup_header};
 use vm_memory::Bytes;
 use vm_memory::{Address, ByteValued, GuestAddress, GuestMemoryMmap};
 use vmm_sys_util::align_upwards;
@@ -288,6 +291,10 @@ pub fn arch_memory_regions(
 /// * `initrd` - Information about where the ramdisk image was loaded in the `guest_mem`.
 /// * `num_cpus` - Number of virtual CPUs the guest will have.
 /// * `pvh` - Whether to use the PVH boot protocol.
+/// * `bzimage_header` - Raw `setup_header` bytes (offset 0x1f1, 119 bytes) read from a
+///   distro-shipped bzImage, if that's what was loaded. When present, it seeds the zero-page
+///   `hdr` instead of a synthetic default so kernel-provided fields (version, loadflags,
+///   xloadflags, relocatable_kernel, ...) survive into the guest.
 #[allow(unused_variables)]
 pub fn configure_system(
     guest_mem: &GuestMemoryMmap,
@@ -297,6 +304,7 @@ pub fn configure_system(
     initrd: &Option<InitrdConfig>,
     num_cpus: u8,
     pvh: bool,
+    bzimage_header: Option<&[u8]>,
 ) -> super::Result<()> {
     // Note that this puts the mptable at the last 1k of Linux's 640k base RAM
     #[cfg(not(feature = "tee"))]
@@ -313,6 +321,7 @@ pub fn configure_system(
             cmdline_size,
             initrd,
             num_cpus,
+            bzimage_header,
         )?;
     }
     Ok(())
@@ -405,12 +414,14 @@ fn configure_64bit_boot(
     cmdline_addr: GuestAddress,
     cmdline_size: usize,
     initrd: &Option<InitrdConfig>,
-    #[allow(unused_variables)] num_cpus: u8,
+    num_cpus: u8,
+    bzimage_header: Option<&[u8]>,
 ) -> super::Result<()> {
     const KERNEL_BOOT_FLAG_MAGIC: u16 = 0xaa55;
     const KERNEL_HDR_MAGIC: u32 = 0x5372_6448;
     const KERNEL_LOADER_OTHER: u8 = 0xff;
     const KERNEL_MIN_ALIGNMENT_BYTES: u32 = 0x0100_0000; // Must be non-zero.
+    const CAN_USE_HEAP: u8 = 0x80;
     let first_addr_past_32bits = GuestAddress(FIRST_ADDR_PAST_32BITS);
     let end_32bit_gap_start = GuestAddress(MMIO_MEM_START);
 
@@ -418,13 +429,35 @@ fn configure_64bit_boot(
 
     let mut params: BootParamsWrapper = BootParamsWrapper(boot_params::default());
 
+    // When booting a real distro bzImage, seed the zero-page header from the
+    // setup_header the kernel shipped with instead of a synthetic default, so
+    // fields the decompression stub reads for itself (version, loadflags,
+    // xloadflags, relocatable_kernel, kernel_alignment, pref_address,
+    // init_size, ...) reflect what the kernel actually expects, rather than
+    // all reading as zero.
+    let have_real_header = if let Some(raw) = bzimage_header {
+        if raw.len() >= std::mem::size_of::<setup_header>() {
+            // SAFETY: `setup_header` is a `#[repr(C, packed)]` POD struct (align 1) and `raw`
+            // holds at least that many bytes read verbatim from the kernel's own setup_header.
+            params.0.hdr = unsafe { std::ptr::read_unaligned(raw.as_ptr() as *const setup_header) };
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
     params.0.hdr.type_of_loader = KERNEL_LOADER_OTHER;
     params.0.hdr.boot_flag = KERNEL_BOOT_FLAG_MAGIC;
     params.0.hdr.header = KERNEL_HDR_MAGIC;
     params.0.hdr.cmd_line_ptr = cmdline_addr.raw_value() as u32;
     params.0.hdr.cmdline_size = cmdline_size as u32;
+    params.0.hdr.loadflags |= CAN_USE_HEAP;
 
-    params.0.hdr.kernel_alignment = KERNEL_MIN_ALIGNMENT_BYTES;
+    if !have_real_header {
+        params.0.hdr.kernel_alignment = KERNEL_MIN_ALIGNMENT_BYTES;
+    }
     if let Some(initrd_config) = initrd {
         params.0.hdr.ramdisk_image = initrd_config.address.raw_value() as u32;
         params.0.hdr.ramdisk_size = initrd_config.size as u32;
@@ -477,33 +510,11 @@ fn configure_64bit_boot(
     }
 
     let zero_page_addr = GuestAddress(layout::ZERO_PAGE_START);
-    let (hdr_header, hdr_boot_flag, hdr_type_of_loader, hdr_cmd_line_ptr, e820_entries) = (
-        params.0.hdr.header,
-        params.0.hdr.boot_flag,
-        params.0.hdr.type_of_loader,
-        params.0.hdr.cmd_line_ptr,
-        params.0.e820_entries,
-    );
-    eprintln!(
-        "[configure_64bit_boot] writing boot_params at 0x{:x}: hdr.header=0x{:x} hdr.boot_flag=0x{:x} hdr.type_of_loader=0x{:x} hdr.cmd_line_ptr=0x{:x} e820_entries={}",
-        zero_page_addr.raw_value(),
-        hdr_header,
-        hdr_boot_flag,
-        hdr_type_of_loader,
-        hdr_cmd_line_ptr,
-        e820_entries,
-    );
     guest_mem
         .write_obj(params, zero_page_addr)
         .map_err(|_| Error::ZeroPageSetup)?;
-    let readback: BootParamsWrapper = guest_mem
-        .read_obj(zero_page_addr)
-        .map_err(|_| Error::ZeroPageSetup)?;
-    let (readback_header, readback_boot_flag) = (readback.0.hdr.header, readback.0.hdr.boot_flag);
-    eprintln!(
-        "[configure_64bit_boot] readback from guest memory: hdr.header=0x{:x} hdr.boot_flag=0x{:x}",
-        readback_header, readback_boot_flag,
-    );
+
+    acpi::setup_acpi_tables(guest_mem, num_cpus)?;
 
     Ok(())
 }
@@ -574,7 +585,7 @@ mod tests {
         let no_vcpus = 4;
         let gm = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let info = ArchMemoryInfo::default();
-        let config_err = configure_system(&gm, &info, GuestAddress(0), 0, &None, 1, false);
+        let config_err = configure_system(&gm, &info, GuestAddress(0), 0, &None, 1, false, None);
         assert!(config_err.is_err());
         #[cfg(not(feature = "tee"))]
         assert_eq!(
@@ -595,6 +606,7 @@ mod tests {
             &None,
             no_vcpus,
             false,
+            None,
         )
         .unwrap();
 
@@ -611,6 +623,7 @@ mod tests {
             &None,
             no_vcpus,
             false,
+            None,
         )
         .unwrap();
 
@@ -627,6 +640,7 @@ mod tests {
             &None,
             no_vcpus,
             false,
+            None,
         )
         .unwrap();
     }

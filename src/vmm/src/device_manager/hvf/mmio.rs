@@ -103,6 +103,23 @@ impl MMIODeviceManager {
         }
     }
 
+    /// Register a MMIO IOAPIC device.
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    pub fn register_mmio_ioapic(
+        &mut self,
+        intc: Option<Arc<Mutex<devices::legacy::IrqChipDevice>>>,
+    ) -> Result<()> {
+        if let Some(intc) = intc {
+            let (addr, size) = {
+                let intc = intc.lock().unwrap();
+                (intc.get_mmio_addr(), intc.get_mmio_size())
+            };
+            self.bus.insert(intc, addr, size).map_err(Error::BusError)?;
+        }
+
+        Ok(())
+    }
+
     /// Register an already created MMIO device to be used via MMIO transport.
     pub fn register_mmio_device(
         &mut self,
@@ -132,6 +149,35 @@ impl MMIODeviceManager {
         self.irq += 1;
 
         Ok(ret)
+    }
+
+    /// Append a registered MMIO device to the kernel cmdline.
+    ///
+    /// virtio-mmio has no bus enumeration mechanism of its own (unlike PCI or a
+    /// KVM in-kernel irqchip's ACPI/DT description) — the guest's virtio_mmio
+    /// driver only looks at addresses named via `virtio_mmio.device=` on the
+    /// command line. Without this, every device registered via
+    /// `register_mmio_device` is fully configured host-side (bus range mapped,
+    /// interrupt wired) but undiscoverable: the guest kernel has no way to
+    /// learn it exists at all.
+    #[cfg(target_arch = "x86_64")]
+    pub fn add_device_to_cmdline(
+        &mut self,
+        cmdline: &mut kernel_cmdline::Cmdline,
+        mmio_base: u64,
+        irq: u32,
+    ) -> Result<()> {
+        // as per doc, [virtio_mmio.]device=<size>@<baseaddr>:<irq> needs to be appended
+        // to kernel commandline for virtio mmio devices to get recognized
+        // the size parameter has to be transformed to KiB, so dividing hexadecimal value in
+        // bytes to 1024; further, the '{}' formatting rust construct will automatically
+        // transform it to decimal
+        cmdline
+            .insert(
+                "virtio_mmio.device",
+                &format!("{}K@0x{:08x}:{}", MMIO_LEN / 1024, mmio_base, irq),
+            )
+            .map_err(Error::Cmdline)
     }
 
     #[cfg(all(target_arch = "aarch64", not(target_os = "windows")))]
@@ -278,7 +324,7 @@ impl MMIODeviceManager {
         Ok(())
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_os = "windows"))]
     /// Gets the information of the devices registered up to some point in time.
     pub fn get_device_info(&self) -> &HashMap<(DeviceType, String), MMIODeviceInfo> {
         &self.id_to_dev_info

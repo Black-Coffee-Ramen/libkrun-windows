@@ -4,4 +4,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-libkrun = { path = "../src/libkrun" }
+# `blk` is needed so the libkrun.dll built alongside krun-bin exports
+# krun_add_disk/krun_set_root_disk_remount, which krun-bin's --disk flag calls.
+# `net` likewise for krun_add_net_usernat, which --network calls.
+libkrun = { path = "../src/libkrun", features = ["blk", "net"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console"] }

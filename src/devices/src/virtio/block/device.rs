@@ -167,23 +167,32 @@ impl DiskProperties {
     }
 }
 
+/// Flushes buffered writes and syncs to physical media, if the cache mode
+/// calls for it. Shared by `Drop for DiskProperties` (normal shutdown) and
+/// `Block::flush()` (best-effort flush from a host-level Ctrl+C/close
+/// handler, which the guest never gets to request itself).
+fn flush_disk_file(
+    file: &Mutex<SyncFormatAccess<Box<dyn DynStorage>>>,
+    cache_type: CacheType,
+    id: &str,
+) {
+    if cache_type != CacheType::Writeback {
+        return;
+    }
+    let file = file.lock().unwrap();
+    // flush() first to force any cached data out.
+    if file.flush().is_err() {
+        error!("Failed to flush block data for {id}.");
+    }
+    // Sync data out to physical media on host.
+    if file.sync().is_err() {
+        error!("Failed to sync block data for {id}.");
+    }
+}
+
 impl Drop for DiskProperties {
     fn drop(&mut self) {
-        match self.cache_type {
-            CacheType::Writeback => {
-                // flush() first to force any cached data out.
-                if self.file.lock().unwrap().flush().is_err() {
-                    error!("Failed to flush block data on drop.");
-                }
-                // Sync data out to physical media on host.
-                if self.file.lock().unwrap().sync().is_err() {
-                    error!("Failed to sync block data on drop.")
-                }
-            }
-            CacheType::Unsafe => {
-                // This is a noop.
-            }
-        };
+        flush_disk_file(&self.file, self.cache_type, "disk");
     }
 }
 
@@ -370,6 +379,17 @@ impl Block {
     /// Specifies if this block device is read only.
     pub fn is_read_only(&self) -> bool {
         self.avail_features & (1u64 << VIRTIO_BLK_F_RO) != 0
+    }
+
+    /// Best-effort flush + sync of already-completed writes to the backing
+    /// file, callable at any time regardless of whether `self.disk` has been
+    /// moved into the worker thread (`disk_image` is a separate clone of the
+    /// same underlying handle kept on `Block` itself for exactly this
+    /// reason). Intended for a host-level shutdown/Ctrl+C path that has no
+    /// way to ask the guest to flush itself; it does not wait for or cancel
+    /// any write the worker thread is in the middle of issuing.
+    pub fn flush(&self) {
+        flush_disk_file(&self.disk_image, self.cache_type, &self.id);
     }
 }
 

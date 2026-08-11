@@ -9,8 +9,9 @@ use std::io;
 use utils::windows::SendHandle;
 #[cfg(windows)]
 use windows_sys::Win32::System::Console::{
-    CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
-    ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, SetConsoleMode,
+    CONSOLE_MODE, ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS, ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT,
+    ENABLE_PROCESSED_INPUT, ENABLE_QUICK_EDIT_MODE, ENABLE_VIRTUAL_TERMINAL_INPUT,
+    ENABLE_WINDOW_INPUT, GetConsoleMode, SetConsoleMode,
 };
 #[must_use]
 #[cfg(unix)]
@@ -67,6 +68,17 @@ pub fn term_set_raw_mode(
     }
 
     mode |= ENABLE_VIRTUAL_TERMINAL_INPUT;
+
+    // QuickEdit mode (on by default in a classic conhost window) puts the console into
+    // text-selection mode on a stray click/focus event, which suspends ReadFile/
+    // ReadConsoleInput from returning *any* further input until the selection is
+    // dismissed (Enter/Esc/right-click) -- indistinguishable from "typed input does
+    // nothing". Mouse/window events would otherwise also show up as spurious readiness
+    // wake-ups on this handle for events that carry no character data at all. None of
+    // this is useful for a serial line, so disable all of it; ENABLE_EXTENDED_FLAGS is
+    // required by SetConsoleMode for the ENABLE_QUICK_EDIT_MODE bit to take effect.
+    mode &= !(ENABLE_QUICK_EDIT_MODE | ENABLE_MOUSE_INPUT | ENABLE_WINDOW_INPUT);
+    mode |= ENABLE_EXTENDED_FLAGS;
 
     let ret = unsafe { SetConsoleMode(handle, mode) };
     if ret == 0 {

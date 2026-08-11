@@ -22,6 +22,17 @@ members = [
 exclude = ["examples/gtk_display"]
 resolver = "2"
 
+# vm-memory 0.17.1 enables its "rawfd" feature by default, which hard-fails to compile
+# on Windows (`compile_error!` in its own lib.rs). linux-loader depends on vm-memory
+# without disabling default features, so as soon as linux-loader is a live dependency
+# (needed on Windows for bzImage/ELF kernel loading), the default-enabled "rawfd"
+# feature breaks the vm-memory build regardless of whether anything actually uses it.
+# This vendors the same 0.17.1 release with `default = []` in its Cargo.toml so the
+# feature stays available (`features = ["rawfd"]`) for platforms that want it, just not
+# forced on transitively. See third_party/vm-memory-0.17.1/Cargo.toml for details.
+[patch.crates-io]
+vm-memory = { path = "third_party/vm-memory-0.17.1" }
+
 [profile.dev]
 #panic = "abort"
 
