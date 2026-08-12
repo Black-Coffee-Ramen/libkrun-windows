@@ -1,5 +1,18 @@
 #!/bin/bash
 set -e
+
+# apk.static needs to chroot() into the target root to run package
+# post-install/trigger scripts (step [1b] below); without real root that
+# fails with "chroot: Operation not permitted" and the transaction reports
+# extra spurious errors on top of the benign busybox-trigger "2 errors"
+# quirk (see [1b]'s comment). Run this script itself as root:
+#   wsl -d Ubuntu -u root -- bash build_rootfs_full.sh
+if [ "$(id -u)" -ne 0 ]; then
+  echo "This script must run as root (apk --root chroots for package scripts)." >&2
+  echo "Re-run as: wsl -d Ubuntu -u root -- bash $0" >&2
+  exit 1
+fi
+
 ALPINE_WIN=/mnt/c/Users/athiy/Downloads/libkrun-windows/alpine
 WORK=/tmp/rootfs_work
 rm -rf "$WORK"
@@ -7,6 +20,42 @@ mkdir -p "$WORK/rootfs"
 
 echo "### [1] Copying minirootfs_extracted into WSL-local storage (real Unix perms/symlinks) ###"
 cp -a "$ALPINE_WIN/minirootfs_extracted/." "$WORK/rootfs/"
+
+echo "### [1b] Installing bash + curl (needed by the Claude Code installer) ###"
+# The Claude Code installer (https://claude.ai/install.sh) has a #!/bin/bash
+# shebang and uses bash-only syntax ([[ ]], BASH_REMATCH, ${VAR:+...}), so
+# busybox ash can't run it -- bash is a real, separate requirement, not
+# just "any POSIX sh". curl isn't strictly required (the installer falls
+# back to wget, already present in this rootfs), but it's what the
+# documented `curl -fsSL https://claude.ai/install.sh | bash` command
+# expects, so it's added for parity with that exact command.
+#
+# Installed via apk.static (a static apk-tools binary, so it runs on the
+# WSL host regardless of the host's own libc) targeting the rootfs
+# directory directly with --root, rather than booting the guest -- this
+# is the standard way to build an Alpine rootfs from a non-Alpine host.
+#
+# "N errors" in the output here is a pre-existing, content-independent
+# quirk of this minirootfs's busybox trigger script: it reproduces
+# identically installing *any* package (even on a stock WSL Ubuntu host
+# with nothing guest/VM-related involved), always with exit code 0, and
+# apk audit --system afterward shows zero discrepancies -- not a real
+# failure, so it isn't treated as one here.
+chmod +x "$ALPINE_WIN/apk.static"
+"$ALPINE_WIN/apk.static" --root "$WORK/rootfs" --update-cache add bash curl || true
+echo "--- bash/curl now present ---"
+ls -la "$WORK/rootfs/bin/bash" "$WORK/rootfs/usr/bin/curl"
+
+echo "### [1c] /etc/profile.d/claude-code.sh: put the Claude Code installer's bin dir on PATH ###"
+# claude.ai/install.sh (run manually after boot, not part of this build)
+# places the `claude` binary under $HOME/.local/bin -- for root, /root/.local/bin.
+# /etc/profile is sourced by every login shell (confirmed: root's shell is
+# /bin/sh via /etc/passwd, and getty/login exec it as a login shell, "-sh"),
+# and itself sources every /etc/profile.d/*.sh, which is the standard place
+# to extend PATH rather than hand-editing /etc/profile directly.
+cat > "$WORK/rootfs/etc/profile.d/claude-code.sh" <<'EOF'
+export PATH="$HOME/.local/bin:$PATH"
+EOF
 
 echo "### [2] Downloading + extracting modloop-virt (reuse if already done this session, else fetch) ###"
 if [ ! -f "$WORK/modloop-virt" ]; then

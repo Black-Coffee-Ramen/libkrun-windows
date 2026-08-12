@@ -246,11 +246,17 @@ impl NatEngine {
         for key in keys {
             if let Some(flow) = self.tcp_flows.get_mut(&key) {
                 warn!(
-                    "usernat: tcp {}:{} -> guest:{} retransmit timeout, resending {} unacked bytes",
+                    "usernat: tcp {}:{} -> guest:{} retransmit timeout: send_una={} send_next={} unacked={} guest_window={} send_buffer_len={} close_pending={} state={:?}",
                     key.dst_ip,
                     key.dst_port,
                     key.guest_port,
-                    flow.send_next - flow.send_una
+                    flow.send_una,
+                    flow.send_next,
+                    flow.send_next - flow.send_una,
+                    flow.guest_window,
+                    flow.send_buffer.len(),
+                    flow.close_pending,
+                    flow.state
                 );
                 flow.send_next = flow.send_una;
             }
@@ -385,7 +391,7 @@ impl NatEngine {
         }
         self.udp_last_activity.insert(key, Instant::now());
 
-        info!(
+        trace!(
             "usernat: udp guest:{} -> {}:{} ({} bytes)",
             udp.src_port,
             key.dst_ip,
@@ -448,7 +454,7 @@ impl NatEngine {
             return;
         };
         let n = data.len();
-        info!(
+        trace!(
             "usernat: udp reply {}:{} -> guest:{} ({} bytes)",
             key.dst_ip, key.dst_port, key.guest_port, n
         );
@@ -490,6 +496,12 @@ impl NatEngine {
             _ => return,
         };
         let reply = dhcp::build_reply(&request, msg_type, GUEST_IP, GATEWAY_IP, NETMASK, DNS_IP);
+        info!(
+            "usernat: dhcp {} guest:{} -> {}",
+            if msg_type == dhcp::DHCPACK { "ACK" } else { "OFFER" },
+            guest_mac,
+            GUEST_IP
+        );
 
         let udp_repr = UdpRepr {
             src_port: 67,
@@ -625,6 +637,10 @@ impl NatEngine {
         flow.last_activity = Instant::now();
 
         if tcp.control == TcpControl::Rst {
+            info!(
+                "usernat: tcp RST guest:{} <- {}:{}",
+                key.guest_port, key.dst_ip, key.dst_port
+            );
             self.tcp_flows.remove(&key);
             return;
         }
@@ -641,7 +657,7 @@ impl NatEngine {
         // delivery shouldn't happen on this link (see module doc comment).
         if !tcp.payload.is_empty() {
             if tcp.seq_number == flow.guest_next_seq {
-                info!(
+                trace!(
                     "usernat: tcp guest:{} -> {}:{} ({} bytes to real socket)",
                     key.guest_port,
                     key.dst_ip,
@@ -664,6 +680,10 @@ impl NatEngine {
         }
 
         if tcp.control == TcpControl::Fin {
+            info!(
+                "usernat: tcp FIN guest:{} <- {}:{}",
+                key.guest_port, key.dst_ip, key.dst_port
+            );
             flow.guest_next_seq = flow.guest_next_seq + 1;
             let _ = flow.real.shutdown(std::net::Shutdown::Write);
             flow.state = TcpFlowState::CloseWait;
@@ -689,9 +709,34 @@ impl NatEngine {
         };
         flow.guest_window = window_len as u32;
         if ack > flow.send_una {
-            let acked = (ack - flow.send_una).min(flow.send_buffer.len());
-            flow.send_buffer.drain(..acked);
-            flow.send_una = flow.send_una + acked;
+            // `ack` can legitimately cover one byte beyond `send_buffer`'s
+            // contents: a sent FIN consumes a sequence number
+            // (`send_fin` advances `send_next` for it) without ever being
+            // pushed into `send_buffer`, since it isn't data. Clamping the
+            // *drain* to the buffer's length is correct (there's nothing
+            // there to remove for that phantom byte); clamping how far
+            // `send_una` itself advances to the same bound is not -- that
+            // stranded `send_una` one byte behind `send_next` forever on
+            // every connection that closes with a FIN, since the guest's
+            // ack for the FIN can never be considered anything but
+            // "unacked" again. `send_next` (not the buffer length) is the
+            // real upper bound on what `ack` can validly claim.
+            let advanced = ack.min(flow.send_next) - flow.send_una;
+            let drained = advanced.min(flow.send_buffer.len());
+            trace!(
+                "usernat: tcp {}:{} -> guest:{} ack={} send_una {} -> {} (send_next={}, drained {} of buffer_len={})",
+                key.dst_ip,
+                key.dst_port,
+                key.guest_port,
+                ack,
+                flow.send_una,
+                flow.send_una + advanced,
+                flow.send_next,
+                drained,
+                flow.send_buffer.len()
+            );
+            flow.send_buffer.drain(..drained);
+            flow.send_una = flow.send_una + advanced;
             flow.last_send_time = if flow.send_next == flow.send_una {
                 None
             } else {
@@ -834,7 +879,7 @@ impl NatEngine {
         let Some(flow) = self.tcp_flows.get_mut(&key) else {
             return;
         };
-        info!(
+        trace!(
             "usernat: tcp {}:{} -> guest:{} ({} bytes from real socket)",
             key.dst_ip,
             key.dst_port,
@@ -936,16 +981,32 @@ impl NatEngine {
     }
 
     fn emit_tcp(&self, key: TcpKey, dst_ip: Ipv4Address, guest_mac: EthernetAddress, tcp: TcpRepr) {
-        info!(
-            "usernat: tcp emit {}:{} -> guest:{} control={:?} seq={} ack={:?} payload={}",
-            dst_ip,
-            key.dst_port,
-            key.guest_port,
-            tcp.control,
-            tcp.seq_number,
-            tcp.ack_number,
-            tcp.payload.len()
-        );
+        // Control segments (connection open/close) stay visible by default;
+        // the overwhelming majority of emitted segments are routine data/ack
+        // traffic under load (hundreds of thousands per large download), so
+        // those only show up with trace-level logging enabled.
+        match tcp.control {
+            TcpControl::None => trace!(
+                "usernat: tcp emit {}:{} -> guest:{} control={:?} seq={} ack={:?} payload={}",
+                dst_ip,
+                key.dst_port,
+                key.guest_port,
+                tcp.control,
+                tcp.seq_number,
+                tcp.ack_number,
+                tcp.payload.len()
+            ),
+            _ => info!(
+                "usernat: tcp emit {}:{} -> guest:{} control={:?} seq={} ack={:?} payload={}",
+                dst_ip,
+                key.dst_port,
+                key.guest_port,
+                tcp.control,
+                tcp.seq_number,
+                tcp.ack_number,
+                tcp.payload.len()
+            ),
+        }
         let ip_repr = Ipv4Repr {
             src_addr: dst_ip,
             dst_addr: GUEST_IP,
