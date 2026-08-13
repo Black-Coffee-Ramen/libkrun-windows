@@ -14,6 +14,8 @@ pub static QUEUE_CONFIG: [QueueConfig; NUM_QUEUES] = [QueueConfig::new(QUEUE_SIZ
 mod backend;
 pub mod device;
 #[cfg(windows)]
+pub mod egress;
+#[cfg(windows)]
 mod icmp_win;
 #[cfg(target_os = "linux")]
 mod tap;

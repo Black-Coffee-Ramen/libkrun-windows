@@ -269,6 +269,10 @@ int32_t krun_add_virtiofs3(uint32_t ctx_id,
 #define NET_FLAG_VFKIT (1 << 0)
 #define NET_FLAG_DHCP_CLIENT (1 << 1)
 
+/* "action" values for krun_add_net_egress_rule (Windows only). */
+#define KRUN_EGRESS_DENY 0
+#define KRUN_EGRESS_ALLOW 1
+
 /* TSI (Transparent Socket Impersonation) feature flags for vsock */
 #define KRUN_TSI_HIJACK_INET  (1 << 0)
 #define KRUN_TSI_HIJACK_UNIX  (1 << 1)
@@ -403,6 +407,55 @@ int32_t krun_add_net_tap(uint32_t ctx_id,
                          uint8_t *const c_mac,
                          uint32_t features,
                          uint32_t flags);
+
+#ifdef _WIN32
+/**
+ * Adds an independent virtio-net device backed by an in-process userspace
+ * NAT (Windows only): no external proxy process, no driver install, no
+ * admin rights required. The guest self-configures via DHCP if
+ * NET_FLAG_DHCP_CLIENT is passed in "flags".
+ *
+ * Any egress rules added via krun_add_net_egress_rule before this call are
+ * consumed here and enforced against outbound connections from this
+ * device; rules added afterward have no effect.
+ *
+ * Arguments:
+ *  "ctx_id"      - the configuration context ID.
+ *  "c_mac"       - MAC address as an array of 6 uint8_t entries.
+ *  "features"    - virtio-net features for the network interface.
+ *  "flags"       - generic flags for the network interface.
+ *
+ * Returns:
+ *  Zero on success or a negative error number on failure.
+ */
+int32_t krun_add_net_usernat(uint32_t ctx_id,
+                             uint8_t *const c_mac,
+                             uint32_t features,
+                             uint32_t flags);
+
+/**
+ * Adds a single egress (outbound) filter rule for a userspace-NAT network
+ * device (Windows only). Must be called before krun_add_net_usernat, which
+ * is what actually consumes the accumulated rules and builds the backend.
+ *
+ * An explicit deny always wins. An empty allow list means "everything not
+ * denied is allowed" (default-allow, a blocklist); adding at least one
+ * allow rule switches to default-deny (an allowlist): only destinations
+ * matching an allow rule, and not also matching a deny rule, are
+ * permitted. With no rules added at all, every destination is allowed.
+ *
+ * Arguments:
+ *  "ctx_id" - the configuration context ID.
+ *  "c_cidr" - an IPv4 network in CIDR notation ("a.b.c.d/n").
+ *  "action" - KRUN_EGRESS_ALLOW or KRUN_EGRESS_DENY.
+ *
+ * Returns:
+ *  Zero on success or a negative error number on failure.
+ */
+int32_t krun_add_net_egress_rule(uint32_t ctx_id,
+                                 const char *c_cidr,
+                                 uint32_t action);
+#endif
 
 /**
  * Configures a map of host to guest TCP ports for the microVM.

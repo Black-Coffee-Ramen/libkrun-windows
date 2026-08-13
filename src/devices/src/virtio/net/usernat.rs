@@ -39,14 +39,15 @@ use std::time::{Duration, Instant};
 use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::wire::{
     ArpOperation, ArpPacket, ArpRepr, EthernetAddress, EthernetFrame, EthernetProtocol,
-    EthernetRepr, IpProtocol, Icmpv4Packet, Icmpv4Repr, Ipv4Address, Ipv4Packet, Ipv4Repr,
-    TcpControl, TcpPacket, TcpRepr, TcpSeqNumber, UdpPacket, UdpRepr,
+    EthernetRepr, IpProtocol, Icmpv4DstUnreachable, Icmpv4Packet, Icmpv4Repr, Ipv4Address,
+    Ipv4Packet, Ipv4Repr, TcpControl, TcpPacket, TcpRepr, TcpSeqNumber, UdpPacket, UdpRepr,
 };
 
 use utils::eventfd::EventFd;
 use utils::windows::{AsRawFd, RawFd};
 
 use super::backend::{ConnectError, NetBackend, ReadError, WriteError};
+use super::egress::EgressPolicy;
 use super::write_virtio_net_hdr;
 
 /// Locally-administered MAC (the `02` high nibble marks it as such) for the
@@ -153,6 +154,9 @@ struct NatEngine {
     /// UDP reply reader threads read into this via `UdpReadable` wakeups;
     /// buffer per-key so reads land on the flow that produced them.
     udp_last_activity: HashMap<UdpKey, Instant>,
+    /// Destination allow/deny rules, checked before a new flow's real
+    /// socket is created. See `egress::EgressPolicy`.
+    egress: EgressPolicy,
 }
 
 const IDLE_FLOW_TIMEOUT: Duration = Duration::from_secs(300);
@@ -375,6 +379,13 @@ impl NatEngine {
         };
 
         if !self.udp_flows.contains_key(&key) {
+            if !self.egress.is_allowed(key.dst_ip) {
+                info!(
+                    "usernat: egress blocked udp guest:{} -> {}:{}",
+                    key.guest_port, key.dst_ip, key.dst_port
+                );
+                return;
+            }
             let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
                 error!("usernat: udp bind failed for {}:{}", key.dst_ip, key.dst_port);
                 return;
@@ -544,6 +555,12 @@ impl NatEngine {
             return;
         };
 
+        if !self.egress.is_allowed(ip.dst_addr) {
+            info!("usernat: egress blocked icmp guest -> {}", ip.dst_addr);
+            self.send_icmp_dst_unreachable(ip, payload, guest_mac);
+            return;
+        }
+
         let dst = ip.dst_addr;
         let data = data.to_vec();
         let src_addr = ip.dst_addr;
@@ -597,6 +614,46 @@ impl NatEngine {
             if to_guest_tx.send(frame).is_ok() {
                 let _ = guest_ready.write(1);
             }
+        });
+    }
+
+    /// Replies to a blocked echo request with ICMP Destination Unreachable
+    /// (Communication Administratively Prohibited), so a blocked `ping`
+    /// fails immediately instead of waiting out its own timeout -- the ICMP
+    /// equivalent of the immediate RST sent for a blocked TCP SYN.
+    fn send_icmp_dst_unreachable(
+        &self,
+        ip: Ipv4Repr,
+        orig_payload: &[u8],
+        guest_mac: EthernetAddress,
+    ) {
+        // RFC 792 requires at least the first 8 bytes of the original
+        // datagram; `handle_icmp` only gets here after successfully parsing
+        // an EchoRequest, which itself needs those same 8 bytes, so this is
+        // always satisfied.
+        let embedded_len = orig_payload.len().min(8);
+        let reply = Icmpv4Repr::DstUnreachable {
+            reason: Icmpv4DstUnreachable::CommProhibited,
+            header: Ipv4Repr {
+                src_addr: GUEST_IP,
+                dst_addr: ip.dst_addr,
+                next_header: IpProtocol::Icmp,
+                payload_len: embedded_len,
+                hop_limit: ip.hop_limit,
+            },
+            data: &orig_payload[..embedded_len],
+        };
+        let ip_repr = Ipv4Repr {
+            src_addr: GATEWAY_IP,
+            dst_addr: GUEST_IP,
+            next_header: IpProtocol::Icmp,
+            payload_len: reply.buffer_len(),
+            hop_limit: 64,
+        };
+        self.emit_ip_frame(guest_mac, ip_repr, |buf| {
+            let mut packet = Icmpv4Packet::new_unchecked(buf);
+            let checksum_caps = ChecksumCapabilities::default();
+            reply.emit(&mut packet, &checksum_caps);
         });
     }
 
@@ -780,6 +837,15 @@ impl NatEngine {
     }
 
     fn tcp_syn(&mut self, key: TcpKey, dst_addr: Ipv4Address, tcp: TcpRepr) {
+        if !self.egress.is_allowed(key.dst_ip) {
+            info!(
+                "usernat: egress blocked tcp guest:{} -> {}:{}",
+                key.guest_port, key.dst_ip, key.dst_port
+            );
+            self.send_tcp_rst_for_syn(key, dst_addr, tcp);
+            return;
+        }
+
         let real = match TcpStream::connect_timeout(
             &SocketAddr::new(IpAddr::V4(key.dst_ip), key.dst_port),
             Duration::from_secs(5),
@@ -838,6 +904,32 @@ impl NatEngine {
             payload: &[],
         };
         self.emit_tcp(key, dst_addr, guest_mac, syn_ack);
+    }
+
+    /// Refuses a blocked SYN with an immediate RST-ACK rather than
+    /// completing the handshake, so the guest sees a clean "connection
+    /// refused" instead of hanging until its own connect timeout. No flow
+    /// is created -- there's nothing to track for a connection that never
+    /// opened.
+    fn send_tcp_rst_for_syn(&self, key: TcpKey, dst_addr: Ipv4Address, syn: TcpRepr) {
+        let Some(guest_mac) = self.guest_mac else {
+            return;
+        };
+        let rst = TcpRepr {
+            src_port: key.dst_port,
+            dst_port: key.guest_port,
+            control: TcpControl::Rst,
+            seq_number: TcpSeqNumber(0),
+            ack_number: Some(syn.seq_number + 1),
+            window_len: 0,
+            window_scale: None,
+            max_seg_size: None,
+            sack_permitted: false,
+            sack_ranges: [None, None, None],
+            timestamp: None,
+            payload: &[],
+        };
+        self.emit_tcp(key, dst_addr, guest_mac, rst);
     }
 
     fn spawn_tcp_reader(&self, key: TcpKey, real: &TcpStream) {
@@ -1095,7 +1187,7 @@ pub struct UserNat {
 }
 
 impl UserNat {
-    pub fn new() -> Result<Self, ConnectError> {
+    pub fn new(egress: EgressPolicy) -> Result<Self, ConnectError> {
         let ready_evt = EventFd::new(utils::eventfd::EFD_NONBLOCK).map_err(ConnectError::UserNat)?;
         let (to_nat_tx, events_rx) = channel();
         let (to_guest_tx, from_nat_rx) = channel();
@@ -1109,6 +1201,7 @@ impl UserNat {
             tcp_flows: HashMap::new(),
             udp_flows: HashMap::new(),
             udp_last_activity: HashMap::new(),
+            egress,
         };
         thread::Builder::new()
             .name("virtio-net usernat".into())

@@ -199,6 +199,12 @@ struct ContextConfig {
         not(any(feature = "tee", feature = "aws-nitro"))
     ))]
     disable_implicit_init: bool,
+    /// Egress rules accumulated via `krun_add_net_egress_rule`, consumed
+    /// (and cleared) the next time `krun_add_net_usernat` builds a backend.
+    #[cfg(all(windows, feature = "net"))]
+    net_egress_allow: Vec<devices::virtio::net::egress::Cidr>,
+    #[cfg(all(windows, feature = "net"))]
+    net_egress_deny: Vec<devices::virtio::net::egress::Cidr>,
 }
 
 impl ContextConfig {
@@ -834,6 +840,12 @@ const NET_FLAG_DHCP_CLIENT: u32 = 1 << 1;
 #[cfg(feature = "net")]
 const NET_FLAG_ALL: u32 = NET_FLAG_VFKIT | NET_FLAG_DHCP_CLIENT;
 
+/// `action` values for `krun_add_net_egress_rule`.
+#[cfg(all(windows, feature = "net"))]
+const KRUN_EGRESS_DENY: u32 = 0;
+#[cfg(all(windows, feature = "net"))]
+const KRUN_EGRESS_ALLOW: u32 = 1;
+
 /* Taken from uapi/linux/virtio_net.h */
 #[cfg(feature = "net")]
 const NET_FEATURE_CSUM: u32 = 1 << 0;
@@ -1085,9 +1097,64 @@ pub unsafe extern "C" fn krun_add_net_usernat(
         match CTX_MAP.lock().unwrap().entry(ctx_id) {
             Entry::Occupied(mut ctx_cfg) => {
                 let cfg = ctx_cfg.get_mut();
-                create_virtio_net(cfg, VirtioNetBackend::UserNat, mac, features);
+                let allow = std::mem::take(&mut cfg.net_egress_allow);
+                let deny = std::mem::take(&mut cfg.net_egress_deny);
+                let egress = devices::virtio::net::egress::EgressPolicy::new(allow, deny);
+                create_virtio_net(cfg, VirtioNetBackend::UserNat(egress), mac, features);
                 if enable_dhcp_client {
                     cfg.vmr.dhcp_client = true;
+                }
+            }
+            Entry::Vacant(_) => return -libc::ENOENT,
+        }
+        KRUN_SUCCESS
+    }
+}
+
+/// Adds a single egress (outbound) filter rule for a userspace-NAT network
+/// device (Windows only). Must be called before `krun_add_net_usernat`,
+/// which is what actually consumes the accumulated rules and builds the
+/// backend -- rules added afterward have no effect.
+///
+/// `c_cidr` is an IPv4 network in CIDR notation ("a.b.c.d/n"). `action` is
+/// `KRUN_EGRESS_ALLOW` or `KRUN_EGRESS_DENY`.
+///
+/// An explicit deny always wins. An empty allow list means "everything not
+/// denied is allowed" (default-allow, a blocklist); adding at least one
+/// allow rule switches to default-deny (an allowlist): only destinations
+/// matching an allow rule, and not also matching a deny rule, are
+/// permitted. With no rules added at all, every destination is allowed.
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+#[cfg(all(windows, feature = "net"))]
+pub unsafe extern "C" fn krun_add_net_egress_rule(
+    ctx_id: u32,
+    c_cidr: *const c_char,
+    action: u32,
+) -> i32 {
+    unsafe {
+        let cidr_str = match CStr::from_ptr(c_cidr).to_str() {
+            Ok(s) => s,
+            Err(e) => {
+                debug!("Error parsing egress cidr: {e:?}");
+                return -libc::EINVAL;
+            }
+        };
+        let cidr = match devices::virtio::net::egress::Cidr::parse(cidr_str) {
+            Ok(c) => c,
+            Err(e) => {
+                debug!("Error parsing egress cidr {cidr_str:?}: {e}");
+                return -libc::EINVAL;
+            }
+        };
+
+        match CTX_MAP.lock().unwrap().entry(ctx_id) {
+            Entry::Occupied(mut ctx_cfg) => {
+                let cfg = ctx_cfg.get_mut();
+                match action {
+                    KRUN_EGRESS_ALLOW => cfg.net_egress_allow.push(cidr),
+                    KRUN_EGRESS_DENY => cfg.net_egress_deny.push(cidr),
+                    _ => return -libc::EINVAL,
                 }
             }
             Entry::Vacant(_) => return -libc::ENOENT,

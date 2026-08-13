@@ -29,6 +29,7 @@ extern "C" {
         options: *const i8,
     ) -> i32;
     fn krun_add_net_usernat(ctx_id: u32, c_mac: *const u8, features: u32, flags: u32) -> i32;
+    fn krun_add_net_egress_rule(ctx_id: u32, c_cidr: *const i8, action: u32) -> i32;
     #[cfg(windows)]
     fn krun_flush_disks(ctx_id: u32) -> i32;
     fn krun_start_enter(ctx_id: u32) -> i32;
@@ -79,6 +80,8 @@ unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> i32 {
 }
 
 const NET_FLAG_DHCP_CLIENT: u32 = 1 << 1;
+const KRUN_EGRESS_DENY: u32 = 0;
+const KRUN_EGRESS_ALLOW: u32 = 1;
 
 const KRUN_LOG_TARGET_DEFAULT: i32 = -1;
 const KRUN_LOG_LEVEL_INFO: u32 = 3;
@@ -130,6 +133,9 @@ struct Args {
     disk: Option<PathBuf>,
     attach_disk: Option<PathBuf>,
     network: bool,
+    /// (cidr, action) pairs in the order given on the command line, applied
+    /// in that order via repeated `--allow-cidr`/`--deny-cidr` flags.
+    egress_rules: Vec<(String, u32)>,
     vcpus: u8,
     ram_mib: u32,
 }
@@ -137,13 +143,18 @@ struct Args {
 fn print_usage() {
     eprintln!(
         "Usage: krun-bin.exe --kernel <path> [--format raw|elf|bzimage] [--initrd <path>] \
-         [--cmdline <string>] [--disk <path>] [--attach-disk <path>] [--network] [--vcpus N] \
-         [--mem MiB]\n\n\
+         [--cmdline <string>] [--disk <path>] [--attach-disk <path>] [--network] \
+         [--allow-cidr <cidr>]... [--deny-cidr <cidr>]... [--vcpus N] [--mem MiB]\n\n\
          --disk attaches a virtio-blk disk and remounts it as the final root.\n\
          --attach-disk only attaches a virtio-blk disk, useful for Alpine boot media.\n\
          --network adds a virtio-net device backed by an in-process userspace NAT (DHCP, \
          outbound TCP/UDP/ICMP; no driver install or admin rights needed) and tells the guest \
-         to DHCP-configure it.\n\n\
+         to DHCP-configure it.\n\
+         --allow-cidr/--deny-cidr (repeatable, require --network) restrict which destinations \
+         the guest can reach. A deny match always wins; adding at least one --allow-cidr \
+         switches from default-allow (only denied destinations are blocked) to default-deny \
+         (only allowed destinations, minus any denied, are reachable). With neither flag, \
+         every destination is reachable.\n\n\
          With no arguments, boots the bundled WHP smoke-test payload (payload.bin)."
     );
 }
@@ -156,6 +167,7 @@ fn parse_args() -> Option<Args> {
     let mut disk: Option<PathBuf> = None;
     let mut attach_disk: Option<PathBuf> = None;
     let mut network = false;
+    let mut egress_rules: Vec<(String, u32)> = Vec::new();
     let mut vcpus: u8 = 1;
     let mut ram_mib: u32 = 512;
 
@@ -180,6 +192,8 @@ fn parse_args() -> Option<Args> {
             "--disk" => disk = Some(PathBuf::from(next())),
             "--attach-disk" => attach_disk = Some(PathBuf::from(next())),
             "--network" => network = true,
+            "--allow-cidr" => egress_rules.push((next(), KRUN_EGRESS_ALLOW)),
+            "--deny-cidr" => egress_rules.push((next(), KRUN_EGRESS_DENY)),
             "--vcpus" => vcpus = next().parse().expect("--vcpus must be a number"),
             "--mem" => ram_mib = next().parse().expect("--mem must be a number (MiB)"),
             "-h" | "--help" => {
@@ -191,6 +205,9 @@ fn parse_args() -> Option<Args> {
     }
 
     let kernel = kernel?;
+    if !egress_rules.is_empty() && !network {
+        panic!("--allow-cidr/--deny-cidr require --network");
+    }
     Some(Args {
         kernel,
         format,
@@ -199,6 +216,7 @@ fn parse_args() -> Option<Args> {
         disk,
         attach_disk,
         network,
+        egress_rules,
         vcpus,
         ram_mib,
     })
@@ -246,6 +264,7 @@ fn main() {
                 disk: None,
                 attach_disk: None,
                 network: false,
+                egress_rules: Vec::new(),
                 vcpus: 1,
                 ram_mib: 256,
             }
@@ -328,6 +347,15 @@ fn main() {
 
     if args.network {
         println!("[*] Network: usernat (DHCP, outbound TCP/UDP/ICMP)");
+        for (cidr, action) in &args.egress_rules {
+            let verb = if *action == KRUN_EGRESS_ALLOW { "allow" } else { "deny" };
+            println!("[*] Egress rule: {verb} {cidr}");
+            let cidr_c = cstring(cidr);
+            check(
+                unsafe { krun_add_net_egress_rule(ctx_id, cidr_c.as_ptr(), *action) },
+                "krun_add_net_egress_rule",
+            );
+        }
         // Locally-administered MAC (02:...), fixed since only one guest NIC exists per VM.
         let mac: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x02];
         check(

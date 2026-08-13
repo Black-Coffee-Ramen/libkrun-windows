@@ -14,6 +14,8 @@ use crate::virtio::{
 };
 
 use super::backend::{ReadError, WriteError};
+#[cfg(windows)]
+use super::egress::EgressPolicy;
 use super::worker::NetWorker;
 
 use std::cmp;
@@ -75,8 +77,9 @@ pub enum VirtioNetBackend {
     Tap(String),
     /// Userspace NAT backend (Windows): a smoltcp-based virtual Ethernet/IP
     /// stack with DHCP/ARP/NAT, entirely in-process. See `super::usernat`.
+    /// Carries the egress allow/deny policy to enforce on outbound flows.
     #[cfg(windows)]
-    UserNat,
+    UserNat(EgressPolicy),
 }
 
 pub struct Net {
