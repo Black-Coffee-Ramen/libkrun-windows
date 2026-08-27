@@ -15,8 +15,17 @@
 //! TLS ClientHello instead (see `sni.rs`), which `usernat.rs` has to buffer
 //! the guest's initial bytes for before it can decide. They're a separate,
 //! additive dimension: an outbound connection can be denied by either set of
-//! rules, and CIDR rules still apply as normal to everything that isn't a
-//! port-443 TCP flow (DNS, ICMP, other TCP ports).
+//! rules.
+//!
+//! A hostname *allowlist* (`allow_hosts`) is meant as a closed egress
+//! boundary. Only TCP port 443 carries a usable plaintext SNI, so every
+//! other flow -- non-443 TCP, all UDP (QUIC on UDP/443 included), ICMP --
+//! is un-inspectable and, left alone, would be a way around `--allow-host`.
+//! When a hostname allowlist is configured those flows therefore go through
+//! [`EgressPolicy::is_allowed_without_hostname`], which denies anything not
+//! covered by an explicit CIDR `allow` rule instead of default-allowing it.
+//! With no hostname allowlist that method is identical to
+//! [`EgressPolicy::is_allowed`], so IP/CIDR-only setups are unaffected.
 
 use std::net::Ipv4Addr;
 
@@ -53,11 +62,23 @@ impl Cidr {
     }
 }
 
+/// The one canonical form for a hostname, used everywhere egress compares
+/// them: the SNI from a ClientHello, the `--allow-host`/`--deny-host`
+/// patterns, and the DNS-binding cache keys (`super::dnscache`). Lowercases
+/// ASCII and strips a single trailing dot (the DNS root label -- never
+/// present in a real SNI, but a guest could send one, and a DNS question
+/// name is decoded without it). Keeping this in one place is what prevents
+/// the SNI parser, the policy, and the DNS cache from disagreeing on
+/// whether two spellings of a name are the same name.
+pub fn normalize_host(h: &str) -> String {
+    h.strip_suffix('.').unwrap_or(h).to_ascii_lowercase()
+}
+
 /// One hostname rule: either an exact match (`"api.github.com"`) or a
 /// leading-wildcard suffix match (`"*.github.com"`, matching any subdomain
 /// but not the bare domain itself -- add both explicitly if that's needed).
 /// Matching is case-insensitive; both the pattern and the host being checked
-/// are lowercased first.
+/// are normalized first.
 fn host_matches(pattern: &str, host: &str) -> bool {
     match pattern.strip_prefix("*.") {
         Some(suffix) => host.ends_with(suffix) && host.len() > suffix.len() && host.as_bytes()[host.len() - suffix.len() - 1] == b'.',
@@ -98,11 +119,37 @@ impl EgressPolicy {
         }
     }
 
+    /// Whether an explicit `deny` CIDR rule blocks `ip`. A deny match always
+    /// wins, regardless of any allow rule or hostname policy.
+    pub fn is_denied(&self, ip: Ipv4Addr) -> bool {
+        self.deny.iter().any(|c| c.contains(ip))
+    }
+
     pub fn is_allowed(&self, ip: Ipv4Addr) -> bool {
-        if self.deny.iter().any(|c| c.contains(ip)) {
+        if self.is_denied(ip) {
             return false;
         }
         self.allow.is_empty() || self.allow.iter().any(|c| c.contains(ip))
+    }
+
+    /// Egress verdict for a flow that carries no hostname this policy can
+    /// check: non-443 TCP, any UDP (QUIC on UDP/443 included), ICMP. `deny`
+    /// still wins and an explicit `allow` CIDR still permits the
+    /// destination. The single difference from [`is_allowed`] is the
+    /// empty-`allow` case: once a hostname allowlist exists it is a closed
+    /// boundary, so a flow that can't be matched against it and isn't
+    /// covered by any CIDR `allow` rule is denied rather than
+    /// default-allowed -- otherwise a guest could sidestep `--allow-host`
+    /// entirely via port 80, an arbitrary TCP port, or UDP. With no
+    /// hostname allowlist this is exactly [`is_allowed`].
+    pub fn is_allowed_without_hostname(&self, ip: Ipv4Addr) -> bool {
+        if self.is_denied(ip) {
+            return false;
+        }
+        if !self.allow.is_empty() {
+            return self.allow.iter().any(|c| c.contains(ip));
+        }
+        !self.has_hostname_allowlist()
     }
 
     /// Whether any hostname rule is configured at all -- callers use this to
@@ -113,9 +160,20 @@ impl EgressPolicy {
         !self.allow_hosts.is_empty() || !self.deny_hosts.is_empty()
     }
 
+    /// Whether a hostname *allowlist* (not merely a deny list) is configured.
+    /// This is what turns egress into a closed boundary: a non-empty
+    /// `allow_hosts` means "only these names", an intent that has to extend
+    /// to un-inspectable flows or it is trivially bypassable. A bare
+    /// `deny_hosts` list keeps the default-allow model (there is nothing to
+    /// match a non-443 flow against without SNI/IP binding, which this
+    /// increment does not implement), so it does not trip this.
+    pub fn has_hostname_allowlist(&self) -> bool {
+        !self.allow_hosts.is_empty()
+    }
+
     pub fn is_hostname_allowed(&self, host: &str) -> bool {
-        let host = host.to_ascii_lowercase();
-        let matches = |p: &String| host_matches(&p.to_ascii_lowercase(), &host);
+        let host = normalize_host(host);
+        let matches = |p: &String| host_matches(&normalize_host(p), &host);
         if self.deny_hosts.iter().any(matches) {
             return false;
         }
@@ -203,5 +261,118 @@ mod tests {
     fn hostname_matching_is_case_insensitive() {
         let policy = EgressPolicy::new(vec![], vec![], vec!["API.GitHub.com".into()], vec![]);
         assert!(policy.is_hostname_allowed("api.github.com"));
+    }
+
+    #[test]
+    fn normalize_host_lowercases_and_strips_one_trailing_dot() {
+        assert_eq!(normalize_host("API.GitHub.COM"), "api.github.com");
+        assert_eq!(normalize_host("api.github.com."), "api.github.com");
+        assert_eq!(normalize_host("api.github.com"), "api.github.com");
+        // only one trailing dot is a root label; a doubled dot is left as-is
+        // (it will simply never match a real name).
+        assert_eq!(normalize_host("api.github.com.."), "api.github.com.");
+    }
+
+    #[test]
+    fn hostname_match_is_trailing_dot_insensitive() {
+        let policy = EgressPolicy::new(vec![], vec![], vec!["api.github.com".into()], vec![]);
+        assert!(policy.is_hostname_allowed("api.github.com."));
+        let dotted = EgressPolicy::new(vec![], vec![], vec!["api.github.com.".into()], vec![]);
+        assert!(dotted.is_hostname_allowed("api.github.com"));
+    }
+
+    // --- un-inspectable flows (non-443 TCP, UDP, ICMP) ---
+
+    #[test]
+    fn without_hostname_policy_uninspectable_matches_is_allowed() {
+        // No hostname allowlist: is_allowed_without_hostname must behave
+        // exactly like is_allowed so IP/CIDR-only setups don't change.
+        let open = EgressPolicy::default();
+        assert!(open.is_allowed_without_hostname(Ipv4Addr::new(203, 0, 113, 5)));
+
+        let deny = EgressPolicy::new(
+            vec![],
+            vec![Cidr::parse("203.0.113.0/24").unwrap()],
+            vec![],
+            vec![],
+        );
+        assert!(!deny.is_allowed_without_hostname(Ipv4Addr::new(203, 0, 113, 5)));
+        assert!(deny.is_allowed_without_hostname(Ipv4Addr::new(198, 51, 100, 1)));
+
+        let allow = EgressPolicy::new(
+            vec![Cidr::parse("10.0.0.0/8").unwrap()],
+            vec![],
+            vec![],
+            vec![],
+        );
+        assert!(allow.is_allowed_without_hostname(Ipv4Addr::new(10, 1, 2, 3)));
+        assert!(!allow.is_allowed_without_hostname(Ipv4Addr::new(8, 8, 8, 8)));
+    }
+
+    #[test]
+    fn hostname_allowlist_denies_uninspectable_flows_by_default() {
+        // The e2e policy shape: --allow-host only, no CIDR rules. Port 80,
+        // an odd TCP port, UDP, QUIC on UDP/443 -- all reach this check with
+        // some destination IP and must be denied.
+        let policy = EgressPolicy::new(
+            vec![],
+            vec![],
+            vec!["api.github.com".into(), "api.anthropic.com".into()],
+            vec![],
+        );
+        assert!(policy.has_hostname_allowlist());
+        assert!(!policy.is_allowed_without_hostname(Ipv4Addr::new(140, 82, 112, 3)));
+        assert!(!policy.is_allowed_without_hostname(Ipv4Addr::new(1, 1, 1, 1)));
+        // is_allowed (the 443/SNI-less path) is unchanged and still
+        // default-allow -- the tightening is only on the un-inspectable path.
+        assert!(policy.is_allowed(Ipv4Addr::new(140, 82, 112, 3)));
+    }
+
+    #[test]
+    fn hostname_allowlist_still_honors_explicit_cidr_allow() {
+        // A deliberately configured CIDR allowance must keep working for
+        // un-inspectable flows even while a hostname allowlist is active.
+        let policy = EgressPolicy::new(
+            vec![Cidr::parse("192.0.2.0/24").unwrap()],
+            vec![],
+            vec!["api.github.com".into()],
+            vec![],
+        );
+        assert!(policy.is_allowed_without_hostname(Ipv4Addr::new(192, 0, 2, 10)));
+        assert!(!policy.is_allowed_without_hostname(Ipv4Addr::new(203, 0, 113, 10)));
+    }
+
+    #[test]
+    fn hostname_allowlist_cidr_deny_still_wins_for_uninspectable() {
+        let policy = EgressPolicy::new(
+            vec![Cidr::parse("192.0.2.0/24").unwrap()],
+            vec![Cidr::parse("192.0.2.66/32").unwrap()],
+            vec!["api.github.com".into()],
+            vec![],
+        );
+        assert!(policy.is_allowed_without_hostname(Ipv4Addr::new(192, 0, 2, 10)));
+        assert!(!policy.is_allowed_without_hostname(Ipv4Addr::new(192, 0, 2, 66)));
+    }
+
+    #[test]
+    fn bare_hostname_denylist_does_not_close_uninspectable_flows() {
+        // Only --deny-host, no allow list: default-allow intent is kept for
+        // un-inspectable flows (see has_hostname_allowlist doc).
+        let policy = EgressPolicy::new(vec![], vec![], vec![], vec!["evil.example".into()]);
+        assert!(policy.has_hostname_rules());
+        assert!(!policy.has_hostname_allowlist());
+        assert!(policy.is_allowed_without_hostname(Ipv4Addr::new(203, 0, 113, 9)));
+    }
+
+    #[test]
+    fn is_denied_reports_explicit_deny_matches() {
+        let policy = EgressPolicy::new(
+            vec![],
+            vec![Cidr::parse("100.64.0.0/10").unwrap()],
+            vec![],
+            vec![],
+        );
+        assert!(policy.is_denied(Ipv4Addr::new(100, 64, 1, 1)));
+        assert!(!policy.is_denied(Ipv4Addr::new(8, 8, 8, 8)));
     }
 }

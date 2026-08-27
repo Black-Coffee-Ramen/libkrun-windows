@@ -47,7 +47,8 @@ use utils::eventfd::EventFd;
 use utils::windows::{AsRawFd, RawFd};
 
 use super::backend::{ConnectError, NetBackend, ReadError, WriteError};
-use super::egress::EgressPolicy;
+use super::dnscache::{self, DnsCache};
+use super::egress::{normalize_host, EgressPolicy};
 use super::sni::{self, SniResult};
 use super::write_virtio_net_hdr;
 
@@ -182,6 +183,12 @@ struct NatEngine {
     /// Destination allow/deny rules, checked before a new flow's real
     /// socket is created. See `egress::EgressPolicy`.
     egress: EgressPolicy,
+    /// hostname -> recently-resolved A-record IPs, populated by observing
+    /// the DNS responses this engine relays back from the configured
+    /// resolver. `resolve_pending` requires a port-443 flow's destination
+    /// IP to be bound here for its SNI hostname, so an allowed SNI can't
+    /// authorize an arbitrary IP. See `dnscache`.
+    dns_cache: DnsCache,
     /// When set, a guest TCP connection to `GATEWAY_IP` on this port is
     /// hairpinned to the host's own loopback on the same port instead of
     /// being refused -- the guest's route to a host-side proxy (e.g. for
@@ -297,6 +304,8 @@ impl NatEngine {
         for key in stale {
             self.deny_pending(key, None, "timed out waiting for ClientHello");
         }
+
+        self.dns_cache.reap(now);
     }
 
     /// Resends unacked data for any flow whose oldest outstanding byte has
@@ -449,7 +458,20 @@ impl NatEngine {
         };
 
         if !self.udp_flows.contains_key(&key) {
-            if !self.egress.is_allowed(key.dst_ip) {
+            // UDP carries no hostname to check, so under a hostname allowlist
+            // it is default-deny unless a CIDR rule covers it (QUIC on
+            // UDP/443 included -- there is no usable plaintext SNI there).
+            // The one carve-out is the resolver we handed the guest via
+            // DHCP: it must stay reachable or the guest can't resolve the
+            // very names the allowlist permits. An explicit deny rule still
+            // applies to it. DNS-based exfiltration through this path
+            // remains an unsolved limitation.
+            let allowed = if key.dst_port == 53 && key.dst_ip == DNS_IP {
+                !self.egress.is_denied(key.dst_ip)
+            } else {
+                self.egress.is_allowed_without_hostname(key.dst_ip)
+            };
+            if !allowed {
                 log_egress_decision("udp", false, key.guest_port, None, key.dst_ip, key.dst_port);
                 return;
             }
@@ -528,6 +550,15 @@ impl NatEngine {
             return;
         }
         self.udp_last_activity.insert(key, Instant::now());
+
+        // These bytes came off a socket connected to the configured resolver
+        // (`DNS_IP:53`), so they are the resolver's own answer, not something
+        // the guest can forge. Record the A records for the question name so
+        // `resolve_pending` can bind an allowed SNI to an IP the guest
+        // actually resolved for it.
+        if key.dst_port == 53 && key.dst_ip == DNS_IP {
+            self.dns_cache.record_response(&data, Instant::now());
+        }
 
         let Some(guest_mac) = self.guest_mac else {
             return;
@@ -623,7 +654,9 @@ impl NatEngine {
             return;
         };
 
-        if !self.egress.is_allowed(ip.dst_addr) {
+        // ICMP has no hostname either: default-deny under a hostname
+        // allowlist unless a CIDR rule permits the destination.
+        if !self.egress.is_allowed_without_hostname(ip.dst_addr) {
             log_egress_decision("icmp", false, 0, None, ip.dst_addr, 0);
             self.send_icmp_dst_unreachable(ip, payload, guest_mac);
             return;
@@ -950,7 +983,13 @@ impl NatEngine {
             return;
         }
 
-        if !self.egress.is_allowed(key.dst_ip) {
+        // Reached for every TCP flow that isn't a hostname-checked 443 flow:
+        // all non-443 ports, plus 443 itself when no hostname rules exist.
+        // With a hostname allowlist active this is default-deny unless a
+        // CIDR rule permits the destination, so port 80 / arbitrary ports
+        // can't be used to walk around `--allow-host`. With no hostname
+        // allowlist it is the unchanged IP/CIDR decision.
+        if !self.egress.is_allowed_without_hostname(key.dst_ip) {
             log_egress_decision("tcp", false, key.guest_port, None, key.dst_ip, key.dst_port);
             self.send_tcp_rst_for_syn(key, dst_addr, tcp);
             return;
@@ -1183,13 +1222,31 @@ impl NatEngine {
     /// ClientHello bytes first so the destination sees exactly what the
     /// guest sent.
     fn resolve_pending(&mut self, key: TcpKey, host: Option<String>) {
-        // A real ClientHello with no SNI at all can't be matched against a
-        // hostname allowlist -- fail closed, same as any other destination
-        // not on it.
-        let allowed = host.as_deref().is_some_and(|h| self.egress.is_hostname_allowed(h));
-        log_egress_decision("tcp", allowed, key.guest_port, host.as_deref(), key.dst_ip, key.dst_port);
-        if !allowed {
-            self.deny_pending(key, host.as_deref(), "hostname not allowed");
+        // Allow only if the SNI hostname passes policy AND (under a hostname
+        // allowlist) the guest is connecting to an IP a real resolver
+        // response recently gave for that same name. The second half closes
+        // `connect(attacker_ip:443)` + `SNI=allowed-host`: an allowed name
+        // no longer authorizes an arbitrary destination IP. A ClientHello
+        // with no SNI satisfies neither and is denied, as before. See
+        // `dnscache::evaluate_sni_flow`.
+        let norm = host.as_deref().map(normalize_host);
+        let decision = dnscache::evaluate_sni_flow(
+            &self.egress,
+            &self.dns_cache,
+            host.as_deref(),
+            key.dst_ip,
+            Instant::now(),
+        );
+        log_egress_decision(
+            "tcp",
+            decision.is_ok(),
+            key.guest_port,
+            norm.as_deref(),
+            key.dst_ip,
+            key.dst_port,
+        );
+        if let Err(reason) = decision {
+            self.deny_pending(key, norm.as_deref(), reason);
             return;
         }
 
@@ -1530,6 +1587,7 @@ impl UserNat {
             udp_flows: HashMap::new(),
             udp_last_activity: HashMap::new(),
             egress,
+            dns_cache: DnsCache::new(),
             gateway_proxy_port,
         };
         thread::Builder::new()

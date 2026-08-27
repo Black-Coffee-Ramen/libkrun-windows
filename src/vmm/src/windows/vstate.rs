@@ -9,14 +9,14 @@ use std::io;
 use std::mem;
 use std::result;
 use std::slice;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
 use arch::x86_64::windows::{msr, regs};
-use log::{error, warn};
+use log::{error, info, warn};
 use vm_memory::{
     Address, Bytes, GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion,
 };
@@ -180,6 +180,10 @@ pub struct Vm {
     mappings: Vec<MemoryMapping>,
     vcpu_count: u32,
     halted_flags: Vec<Arc<AtomicBool>>,
+    /// Monotonic count of WHP exits handled, bumped by the vCPU run loop. The
+    /// PIT timer thread's stall watchdog reads it to distinguish a running
+    /// guest from one wedged in `WHvRunVirtualProcessor` with interrupts off.
+    vcpu_activity: Arc<AtomicU64>,
 }
 
 impl Vm {
@@ -201,7 +205,13 @@ impl Vm {
             mappings: Vec::new(),
             vcpu_count,
             halted_flags,
+            vcpu_activity: Arc::new(AtomicU64::new(0)),
         })
+    }
+
+    /// Shared liveness counter for the stall watchdog. See [`Vm::vcpu_activity`].
+    fn vcpu_activity(&self) -> Arc<AtomicU64> {
+        self.vcpu_activity.clone()
     }
 
     /// Returns the shared halted-state flag for `cpu_id`, set while that vCPU is blocked in
@@ -350,7 +360,19 @@ impl Vm {
         let thread_stop = stop.clone();
         let whp_vm = self.whp_vm.clone();
         let halted = self.halted_flag(cpu_id);
+        let activity = self.vcpu_activity();
         let thread = thread::spawn(move || {
+            // Stall watchdog: with the PIT firing GSI2 every 10 ms, a running
+            // guest keeps taking exits, so `activity` keeps moving. If it holds
+            // still for this many ticks the vCPU is wedged in
+            // `WHvRunVirtualProcessor` unable to take the tick -- i.e. an
+            // interrupts-disabled halt (post-`poweroff`, LAPIC already shut
+            // down). Force that call to return `Canceled` so the run loop can
+            // notice and end the VM instead of blocking forever.
+            const STALL_TICKS: u32 = 200; // ~2 s at 10 ms/tick
+            let mut last_activity = activity.load(Ordering::Relaxed);
+            let mut stall = 0u32;
+
             while !thread_stop.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_millis(10));
                 if thread_stop.load(Ordering::Relaxed) {
@@ -361,6 +383,19 @@ impl Vm {
                 }
                 if halted.load(Ordering::Relaxed) {
                     whp_vm.cancel_vcpu(cpu_id);
+                }
+
+                let cur = activity.load(Ordering::Relaxed);
+                if cur != last_activity {
+                    last_activity = cur;
+                    stall = 0;
+                } else {
+                    stall += 1;
+                    if stall >= STALL_TICKS {
+                        // Keep nudging every tick until the run loop returns
+                        // and acts on it (or the guest resumes on its own).
+                        whp_vm.cancel_vcpu(cpu_id);
+                    }
                 }
             }
         });
@@ -428,6 +463,9 @@ pub struct Vcpu {
     mmio_bus: Option<devices::Bus>,
     io_bus: Option<devices::Bus>,
     is_halted: Arc<AtomicBool>,
+    /// Bumped on every handled WHP exit; read by the PIT thread's stall
+    /// watchdog. See [`Vm::vcpu_activity`].
+    activity: Arc<AtomicU64>,
 }
 
 impl Vcpu {
@@ -442,6 +480,7 @@ impl Vcpu {
             mmio_bus: None,
             io_bus: None,
             is_halted: vm.halted_flag(cpu_id),
+            activity: vm.vcpu_activity(),
         })
     }
 
@@ -465,6 +504,24 @@ impl Vcpu {
         // so this is where cancel_vcpu stops being a no-op for a halted vCPU.
         self.is_halted.store(false, Ordering::Relaxed);
         self.whp_vcpu.run().map_err(Error::VcpuRun)
+    }
+
+    /// True when the BSP is stuck with interrupts disabled (`RFLAGS.IF` clear).
+    /// Checked only after the stall watchdog forced a `Canceled` exit, i.e. the
+    /// vCPU took no exits for ~2 s despite the 10 ms PIT tick — so the guest is
+    /// in an interrupts-off `HLT` (or infinite loop) that nothing can wake:
+    /// Linux's `machine_halt()` / `stop_this_cpu()` after `poweroff`/`halt`
+    /// (which shuts the LAPIC down first), or a hard kernel deadlock. Either
+    /// way the VM is finished. A normal idle `HLT` keeps `RFLAGS.IF` set
+    /// (`sti; hlt`) and keeps taking timer exits; an offlined AP is not
+    /// `cpu_id == 0`; neither trips this.
+    fn is_unresumable_halt(&self) -> bool {
+        self.cpu_id == 0
+            && self
+                .whp_vcpu
+                .get_registers64([WHvX64RegisterRflags])
+                .map(|[rflags]| rflags & (1 << 9) == 0)
+                .unwrap_or(false)
     }
 
     /// Sets the MMIO bus used to route device exits.
@@ -963,12 +1020,37 @@ impl Vcpu {
                 mmio_bus: self.mmio_bus.clone().unwrap_or_default(),
                 io_bus: self.io_bus.clone().unwrap_or_default(),
             };
-            
+
             match self.run() {
                 Ok(exit) => {
+                    // Bump the liveness counter the stall watchdog (in the PIT
+                    // timer thread) reads to tell "guest is running" from
+                    // "guest is wedged with interrupts off". WHP handles `HLT`
+                    // internally and never returns a `Halt` exit here, so a
+                    // guest stuck in `machine_halt()`'s `cli; hlt` loop after
+                    // `poweroff` produces no exits at all -- the watchdog is
+                    // what forces this call to return `Canceled`.
+                    self.activity.fetch_add(1, Ordering::Relaxed);
+
+                    let was_canceled = matches!(exit, VcpuExitReason::Canceled);
                     if self.handle_exit(exit, &handlers).is_err() {
                         error!("[vCPU {}] Exit handling failed, exiting thread", self.cpu_id);
                         let _ = response_sender.send(VcpuResponse::Exited(1));
+                        break;
+                    }
+
+                    // A watchdog-forced `Canceled` while the BSP sits in an
+                    // interrupts-disabled halt (or an interrupts-disabled
+                    // infinite loop) means the guest has stopped for good --
+                    // `poweroff`/`halt` shut the LAPIC down first, so nothing
+                    // will ever wake it. End the vCPU thread so
+                    // `Vmm::wait_for_vcpus` returns and the process exits.
+                    if was_canceled && self.is_unresumable_halt() {
+                        info!(
+                            "[vCPU {}] guest halted with interrupts disabled; ending VM",
+                            self.cpu_id
+                        );
+                        let _ = response_sender.send(VcpuResponse::Exited(0));
                         break;
                     }
                 }
