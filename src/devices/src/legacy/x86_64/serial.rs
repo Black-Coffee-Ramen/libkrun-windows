@@ -234,6 +234,15 @@ impl Serial {
         }
     }
 
+    /// Feeds host bytes into the guest's UART receive path from outside the
+    /// event-loop `process()` path. On Windows the console input HANDLE cannot
+    /// be drained safely from `process()`: it is signaled for non-character
+    /// records that `read()` then blocks past, all while the device lock is
+    /// held, so a dedicated reader thread delivers input through this instead.
+    pub fn enqueue_raw_input(&mut self, data: &[u8]) -> io::Result<()> {
+        self.raw_input(data)
+    }
+
     fn raw_input(&mut self, data: &[u8]) -> io::Result<()> {
         // A 0-byte read means EOF or a spurious wakeup, not "data arrived": `recv_data`
         // unconditionally sets LSR_DATA_BIT and fires an RX interrupt, so calling it here

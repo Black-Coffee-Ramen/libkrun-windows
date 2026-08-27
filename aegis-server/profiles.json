@@ -1,0 +1,14 @@
+{
+  "default": {
+    "kernel": "vmlinux",
+    "disk": "alpine/alpine-root-rw.img",
+    "network": true,
+    "vcpus": 2,
+    "mem": 1024,
+    "allowCidr": [],
+    "denyCidr": [],
+    "allowHost": ["api.anthropic.com", "api.github.com"],
+    "denyHost": [],
+    "shell": "/bin/sh"
+  }
+}

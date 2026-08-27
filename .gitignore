@@ -22,3 +22,8 @@ alpine-netboot.tar.gz
 boot/modloop-lts
 /alpine/*
 !/alpine/build_rootfs_full.sh
+
+# aegis-server: tokens.json holds real credentials registered by /run jobs;
+# logs/ holds per-job aegis-core stdout/stderr, which can also carry them.
+/aegis-server/mitm/tokens.json
+/aegis-server/logs/

@@ -205,6 +205,16 @@ struct ContextConfig {
     net_egress_allow: Vec<devices::virtio::net::egress::Cidr>,
     #[cfg(all(windows, feature = "net"))]
     net_egress_deny: Vec<devices::virtio::net::egress::Cidr>,
+    /// Hostname egress rules accumulated via `krun_add_net_egress_host_rule`,
+    /// consumed the same way as the CIDR rules above.
+    #[cfg(all(windows, feature = "net"))]
+    net_egress_allow_hosts: Vec<String>,
+    #[cfg(all(windows, feature = "net"))]
+    net_egress_deny_hosts: Vec<String>,
+    /// Set via `krun_set_net_gateway_proxy_port`, consumed the same way as
+    /// the egress rules above.
+    #[cfg(all(windows, feature = "net"))]
+    net_gateway_proxy_port: Option<u16>,
 }
 
 impl ContextConfig {
@@ -1099,8 +1109,12 @@ pub unsafe extern "C" fn krun_add_net_usernat(
                 let cfg = ctx_cfg.get_mut();
                 let allow = std::mem::take(&mut cfg.net_egress_allow);
                 let deny = std::mem::take(&mut cfg.net_egress_deny);
-                let egress = devices::virtio::net::egress::EgressPolicy::new(allow, deny);
-                create_virtio_net(cfg, VirtioNetBackend::UserNat(egress), mac, features);
+                let allow_hosts = std::mem::take(&mut cfg.net_egress_allow_hosts);
+                let deny_hosts = std::mem::take(&mut cfg.net_egress_deny_hosts);
+                let gateway_proxy_port = cfg.net_gateway_proxy_port.take();
+                let egress =
+                    devices::virtio::net::egress::EgressPolicy::new(allow, deny, allow_hosts, deny_hosts);
+                create_virtio_net(cfg, VirtioNetBackend::UserNat(egress, gateway_proxy_port), mac, features);
                 if enable_dhcp_client {
                     cfg.vmr.dhcp_client = true;
                 }
@@ -1161,6 +1175,68 @@ pub unsafe extern "C" fn krun_add_net_egress_rule(
         }
         KRUN_SUCCESS
     }
+}
+
+/// Adds a single hostname-based egress filter rule for a userspace-NAT
+/// network device (Windows only). See `include/libkrun.h` for the full
+/// semantics -- this complements `krun_add_net_egress_rule` rather than
+/// replacing it.
+///
+/// `c_pattern` is a hostname or `*.`-prefixed wildcard suffix. `action` is
+/// `KRUN_EGRESS_ALLOW` or `KRUN_EGRESS_DENY`.
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+#[cfg(all(windows, feature = "net"))]
+pub unsafe extern "C" fn krun_add_net_egress_host_rule(
+    ctx_id: u32,
+    c_pattern: *const c_char,
+    action: u32,
+) -> i32 {
+    unsafe {
+        let pattern = match CStr::from_ptr(c_pattern).to_str() {
+            Ok(s) if !s.is_empty() => s.to_string(),
+            Ok(_) => return -libc::EINVAL,
+            Err(e) => {
+                debug!("Error parsing egress hostname pattern: {e:?}");
+                return -libc::EINVAL;
+            }
+        };
+
+        match CTX_MAP.lock().unwrap().entry(ctx_id) {
+            Entry::Occupied(mut ctx_cfg) => {
+                let cfg = ctx_cfg.get_mut();
+                match action {
+                    KRUN_EGRESS_ALLOW => cfg.net_egress_allow_hosts.push(pattern),
+                    KRUN_EGRESS_DENY => cfg.net_egress_deny_hosts.push(pattern),
+                    _ => return -libc::EINVAL,
+                }
+            }
+            Entry::Vacant(_) => return -libc::ENOENT,
+        }
+        KRUN_SUCCESS
+    }
+}
+
+/// Sets the port on the userspace-NAT virtual gateway that hairpins to the
+/// host's own loopback on the same port (Windows only). Must be called
+/// before `krun_add_net_usernat`, same as the egress rules. Meant for
+/// reaching a host-side proxy (e.g. one that injects real credentials in
+/// place of a dummy value the guest holds) without the guest needing to
+/// know the host's real address -- the gateway IP handed out via DHCP is
+/// address enough. A connection to the gateway on any other port is
+/// refused; this doesn't change the CIDR/hostname egress rules' own
+/// behavior for every other destination.
+#[allow(clippy::missing_safety_doc)]
+#[unsafe(no_mangle)]
+#[cfg(all(windows, feature = "net"))]
+pub unsafe extern "C" fn krun_set_net_gateway_proxy_port(ctx_id: u32, port: u16) -> i32 {
+    match CTX_MAP.lock().unwrap().entry(ctx_id) {
+        Entry::Occupied(mut ctx_cfg) => {
+            ctx_cfg.get_mut().net_gateway_proxy_port = Some(port);
+        }
+        Entry::Vacant(_) => return -libc::ENOENT,
+    }
+    KRUN_SUCCESS
 }
 
 #[allow(clippy::missing_safety_doc)]

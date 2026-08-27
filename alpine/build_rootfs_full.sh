@@ -108,6 +108,17 @@ cat > "$WORK/rootfs/etc/local.d/network.start" <<'EOF'
 # no /etc/network/interfaces-based "networking" service configured yet;
 # this is the simplest explicit equivalent for a single fixed NIC. Logged
 # to the console (not suppressed) so failures are visible in the boot log.
+#
+# `lo` also needs an explicit bring-up: it exists in the kernel but stays
+# administratively DOWN with no 127.0.0.1 address until something runs
+# `ip link set lo up` (the same gap eth0 has -- no udev/OpenRC "loopback"
+# service is enabled in this minimal image to do it automatically). Any
+# program that binds a local TCP listener on 127.0.0.1 -- e.g. Claude
+# Code's own OAuth callback server -- fails with EADDRNOTAVAIL until this
+# runs; confirmed via `ip addr show lo` showing `state DOWN` with no inet
+# line before this fix.
+echo "[network] bringing up lo..." > /dev/console
+ip link set lo up > /dev/console 2>&1
 echo "[network] modprobe virtio_net af_packet..." > /dev/console
 modprobe virtio_net > /dev/console 2>&1
 modprobe af_packet > /dev/console 2>&1

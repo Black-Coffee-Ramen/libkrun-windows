@@ -1,6 +1,14 @@
 // Copyright 2021 Red Hat, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+// bindings.rs' bindgen output hardcodes macOS's pthread opaque-type sizes in
+// static assertions; those don't hold on any other target, so the whole
+// crate only builds on macOS. Cargo.toml already gates every dependency on
+// this crate behind `cfg(target_os = "macos")`, but a workspace-root `cargo
+// build` still compiles this crate directly regardless of target, so it
+// needs to be an empty no-op crate elsewhere rather than a hard error.
+#![cfg(target_os = "macos")]
+
 #[allow(non_camel_case_types)]
 #[allow(improper_ctypes)]
 #[allow(dead_code)]

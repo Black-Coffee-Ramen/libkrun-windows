@@ -159,6 +159,14 @@ impl<B: IoApicBackend> BusDevice for Ioapic<B> {
                         regs.version as u32
                             | ((IOAPIC_NUM_PINS as u32 - 1) << IOAPIC_VER_ENTRIES_SHIFT)
                     }
+                    // Registers below the redirection table (0x03..0x0f) are
+                    // reserved and read as zero. Mirrors the guard the write
+                    // path already has; without it the subtraction below
+                    // underflows and panics.
+                    sel if u64::from(sel) < IOAPIC_REG_REDTBL_BASE => {
+                        debug!("ioapic: read: reserved register 0x{sel:x}");
+                        0
+                    }
                     _ => {
                         let index = (regs.ioregsel as u64 - IOAPIC_REG_REDTBL_BASE) >> 1;
                         debug!("ioapic: read: ioredtbl register {index}");
@@ -180,7 +188,12 @@ impl<B: IoApicBackend> BusDevice for Ioapic<B> {
                     }
                 }
             }
-            _ => unreachable!(),
+            // Only IOREGSEL and IOWIN are readable; EOI and any other offset in
+            // the MMIO window read as zero on real hardware rather than faulting.
+            other => {
+                debug!("ioapic: read: unhandled offset 0x{other:x}");
+                0
+            }
         };
 
         // turn the value into native endian byte order and put that value into `data`

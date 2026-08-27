@@ -22,6 +22,45 @@ members = [
 exclude = ["examples/gtk_display"]
 resolver = "2"
 
+# `init` is the guest PID-1 binary: it's only ever meant to be cross-built for a Linux
+# target (musl, via src/init_blob/build.rs's subprocess, or FreeBSD via the Makefile).
+# Building it directly as a workspace member targets the host triple instead, which
+# fails on non-Linux hosts (e.g. Windows) since it uses nix/libc APIs that only exist
+# on unix targets.
+#
+# `src/display` and `src/input` bindgen against libclang with their default features,
+# which link libclang at build time; they're only meant to be pulled in as optional
+# dependencies of libkrun/vmm/devices (gated by the `gpu`/`input` features), which
+# enable their `bindgen_clang_runtime` feature to load libclang dynamically instead.
+# Building them directly as workspace members skips that and can crash the build
+# script with STATUS_DLL_NOT_FOUND on Windows.
+#
+# `src/rutabaga_gfx` is likewise only meant to be pulled in via the `gpu` feature;
+# its Windows port is still incomplete (its `cross_domain` module isn't cfg-gated
+# off unix-only nix/libc/as_fd/as_raw_fd usage), so building it directly fails.
+#
+# Excluding them from `default-members` keeps a bare `cargo build`/`cargo build
+# --workspace` from touching them while still allowing `cargo build -p krun-init` /
+# `-p krun-display` / `-p krun-input` / `-p krun-rutabaga-gfx` explicitly.
+default-members = [
+    "src/libkrun",
+    "src/init_blob",
+    "src/utils",
+    "src/arch_gen",
+    "src/cpuid",
+    "src/smbios",
+    "src/polly",
+    "src/kernel",
+    "src/arch",
+    "src/hvf",
+    "src/devices",
+    "src/vmm",
+    "src/aws_nitro",
+    "src/whp",
+    "test-whp",
+    "krun-bin",
+]
+
 # vm-memory 0.17.1 enables its "rawfd" feature by default, which hard-fails to compile
 # on Windows (`compile_error!` in its own lib.rs). linux-loader depends on vm-memory
 # without disabling default features, so as soon as linux-loader is a live dependency

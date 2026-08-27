@@ -269,7 +269,8 @@ int32_t krun_add_virtiofs3(uint32_t ctx_id,
 #define NET_FLAG_VFKIT (1 << 0)
 #define NET_FLAG_DHCP_CLIENT (1 << 1)
 
-/* "action" values for krun_add_net_egress_rule (Windows only). */
+/* "action" values for krun_add_net_egress_rule/krun_add_net_egress_host_rule
+ * (Windows only). */
 #define KRUN_EGRESS_DENY 0
 #define KRUN_EGRESS_ALLOW 1
 
@@ -455,6 +456,60 @@ int32_t krun_add_net_usernat(uint32_t ctx_id,
 int32_t krun_add_net_egress_rule(uint32_t ctx_id,
                                  const char *c_cidr,
                                  uint32_t action);
+
+/**
+ * Adds a single hostname-based egress filter rule for a userspace-NAT
+ * network device (Windows only). Must be called before krun_add_net_usernat,
+ * same as krun_add_net_egress_rule, which this complements rather than
+ * replaces: a destination can be denied by either mechanism.
+ *
+ * Unlike krun_add_net_egress_rule (an IP/CIDR match, decided immediately at
+ * SYN time for every protocol), this only applies to TCP connections to
+ * port 443, and the decision is made from the hostname the guest's TLS
+ * client presents in its ClientHello's SNI extension -- not from whatever IP
+ * that name happened to resolve to. This is what makes it possible to
+ * allow/deny a specific CDN-backed service (e.g. "api.github.com") without
+ * pinning to that service's (unstable) IP ranges. A ClientHello with no SNI
+ * at all, or a port-443 connection that isn't TLS, is denied whenever any
+ * hostname rule exists (fails closed: there's nothing to match an allowlist
+ * against). Adding at least one hostname rule of either action does not
+ * change the CIDR rules' own default-allow/default-deny behavior -- the two
+ * mechanisms are independent.
+ *
+ * Arguments:
+ *  "ctx_id"    - the configuration context ID.
+ *  "c_pattern" - a lowercase hostname ("api.github.com") or leading-wildcard
+ *                suffix ("*.github.com", matching subdomains only -- add
+ *                the bare domain separately if that's also needed).
+ *  "action"    - KRUN_EGRESS_ALLOW or KRUN_EGRESS_DENY.
+ *
+ * Returns:
+ *  Zero on success or a negative error number on failure.
+ */
+int32_t krun_add_net_egress_host_rule(uint32_t ctx_id,
+                                      const char *c_pattern,
+                                      uint32_t action);
+
+/**
+ * Sets the port on the userspace-NAT virtual gateway that hairpins to the
+ * host's own loopback on the same port (Windows only). Must be called
+ * before krun_add_net_usernat, same as the egress rules.
+ *
+ * Meant for reaching a host-side proxy (e.g. one that injects real
+ * credentials in place of a dummy value the guest holds) without the guest
+ * needing to know the host's real address -- the gateway IP it already has
+ * via DHCP is address enough. A connection to the gateway on any other port
+ * is refused; this doesn't change the CIDR/hostname egress rules' own
+ * behavior for every other destination.
+ *
+ * Arguments:
+ *  "ctx_id" - the configuration context ID.
+ *  "port"   - the port on the gateway to forward to host loopback.
+ *
+ * Returns:
+ *  Zero on success or a negative error number on failure.
+ */
+int32_t krun_set_net_gateway_proxy_port(uint32_t ctx_id, uint16_t port);
 #endif
 
 /**

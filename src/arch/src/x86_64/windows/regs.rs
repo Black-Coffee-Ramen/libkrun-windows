@@ -1,7 +1,9 @@
 // Copyright 2026 Red Hat, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use vm_memory::{Address, ByteValued, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
+use vm_memory::{
+    Address, ByteValued, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap, GuestMemoryRegion,
+};
 
 use super::super::gdt::{gdt_entry, segment_from_gdt, SegmentDescriptor};
 use super::super::layout::{
@@ -55,18 +57,31 @@ struct HvmMemmapTableEntry {
 }
 unsafe impl ByteValued for HvmMemmapTableEntry {}
 
-/// Writes a minimal `hvm_start_info` (plus a single-entry memory map describing all of
-/// guest RAM) and points EBX at it, per the PVH boot protocol. `pvh_start_xen` reads this
-/// instead of the legacy `boot_params`/RSI convention.
+/// Writes a minimal `hvm_start_info` plus a PVH memory map with one `E820_RAM` entry per
+/// backed guest-RAM region, and points EBX at it, per the PVH boot protocol.
+/// `pvh_start_xen` reads this instead of the legacy `boot_params`/RSI convention.
+///
+/// The map must describe only memory that is actually mapped into the guest. A single
+/// `[0, last_addr]` entry would also cover the 32-bit MMIO hole between low RAM and the
+/// 4 GiB SHM window; the guest's early allocator (e.g. `swiotlb_init`) would then hand
+/// out that unbacked range and wedge on the first access. Emitting the real regions
+/// mirrors what the Linux/KVM `configure_pvh` path does.
 fn setup_pvh_start_info(mem: &GuestMemoryMmap, vcpu: &WhpVcpu) -> Result<()> {
-    let memmap = HvmMemmapTableEntry {
-        addr: 0,
-        size: mem.last_addr().raw_value() + 1,
-        type_: XEN_HVM_MEMMAP_TYPE_RAM,
-        reserved: 0,
-    };
-    mem.write_obj(memmap, GuestAddress(PVH_MEMMAP_OFFSET))
-        .map_err(|_| Error::WritePvhStartInfo)?;
+    let entry_size = std::mem::size_of::<HvmMemmapTableEntry>() as u64;
+    let mut memmap_entries: u32 = 0;
+    for region in mem.iter() {
+        let entry = HvmMemmapTableEntry {
+            addr: region.start_addr().raw_value(),
+            size: region.len(),
+            type_: XEN_HVM_MEMMAP_TYPE_RAM,
+            reserved: 0,
+        };
+        let offset = PVH_MEMMAP_OFFSET + u64::from(memmap_entries) * entry_size;
+        debug_assert!(offset + entry_size <= PVH_START_INFO_OFFSET);
+        mem.write_obj(entry, GuestAddress(offset))
+            .map_err(|_| Error::WritePvhStartInfo)?;
+        memmap_entries += 1;
+    }
 
     let start_info = HvmStartInfo {
         magic: XEN_HVM_START_MAGIC_VALUE,
@@ -77,7 +92,7 @@ fn setup_pvh_start_info(mem: &GuestMemoryMmap, vcpu: &WhpVcpu) -> Result<()> {
         // just point PVH's own cmdline field at the same bytes.
         cmdline_paddr: CMDLINE_START,
         memmap_paddr: PVH_MEMMAP_OFFSET,
-        memmap_entries: 1,
+        memmap_entries,
         ..Default::default()
     };
     mem.write_obj(start_info, GuestAddress(PVH_START_INFO_OFFSET))

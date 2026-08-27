@@ -795,6 +795,13 @@ pub fn build_microvm(
     // and set raw mode on them later.
     let mut serial_ttys = Vec::new();
 
+    // (input console handle, serial device) pairs whose blocking reader thread is
+    // started only after `setup_terminal_raw_mode` has taken the console out of
+    // cooked line-input mode: a `ReadFile` left pending in cooked mode makes the
+    // later `SetConsoleMode` block, which would stall VM startup.
+    #[cfg(windows)]
+    let mut windows_serial_readers: Vec<(SendHandle, Arc<Mutex<Serial>>)> = Vec::new();
+
     #[cfg(unix)]
     for s in &vm_resources.serial_consoles {
         let input: Option<Box<dyn devices::legacy::ReadableFd + Send>> = if s.input_fd >= 0 {
@@ -835,17 +842,9 @@ pub fn build_microvm(
         let input_handle_valid = is_valid_handle(s.input_handle.as_raw_handle());
         let input_is_terminal = input_handle_valid
             && unsafe { BorrowedHandle::borrow_raw(s.input_handle.as_raw_handle()).is_terminal() };
-        let input: Option<Box<dyn devices::legacy::ReadableFd + Send>> =
-            if input_handle_valid {
-                if input_is_terminal {
-                    serial_ttys.push(s.input_handle);
-                }
-                Some(Box::new(unsafe {
-                    File::from_raw_handle(s.input_handle.as_raw_handle())
-                }))
-            } else {
-                None
-            };
+        if input_handle_valid && input_is_terminal {
+            serial_ttys.push(s.input_handle);
+        }
 
         let output: Option<Box<dyn io::Write + Send>> =
             if is_valid_handle(s.output_handle.as_raw_handle()) {
@@ -856,7 +855,17 @@ pub fn build_microvm(
                 None
             };
 
-        serial_devices.push(setup_serial_device(event_manager, input, output)?);
+        // The generic `process()` path drains serial input while holding the
+        // device lock. On Windows the console input HANDLE reports ready for
+        // records `read()` cannot consume (focus/resize/key-up), so `read()`
+        // then blocks with the lock held and the vCPU deadlocks on its first
+        // UART access. Read the handle on a dedicated blocking thread instead
+        // (spawned after the raw-mode loop below), and keep it off the event loop.
+        let serial = setup_serial_device(event_manager, None, output)?;
+        if input_handle_valid {
+            windows_serial_readers.push((s.input_handle, serial.clone()));
+        }
+        serial_devices.push(serial);
     }
 
     let exit_evt = EventFd::new(utils::eventfd::EFD_NONBLOCK)
@@ -1098,6 +1107,32 @@ pub fn build_microvm(
     // Set raw mode for FDs that are connected to legacy serial devices.
     for serial_tty in serial_ttys {
         setup_terminal_raw_mode(&mut vmm, Some(serial_tty), false);
+    }
+
+    // The console is now out of cooked mode, so start the blocking readers that
+    // feed legacy serial input into the guest UART (see the Windows serial setup
+    // above for why input is not drained from the event loop).
+    #[cfg(windows)]
+    for (input_handle, serial) in windows_serial_readers {
+        thread::Builder::new()
+            .name("serial-in".into())
+            .spawn(move || {
+                let mut input = unsafe { File::from_raw_handle(input_handle.as_raw_handle()) };
+                let mut buf = [0u8; 64];
+                loop {
+                    match input.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if serial.lock().unwrap().enqueue_raw_input(&buf[..n]).is_err() {
+                                break;
+                            }
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+            })
+            .expect("failed to spawn serial input thread");
     }
 
     #[cfg(not(feature = "tee"))]
@@ -2613,25 +2648,29 @@ fn autoconfigure_console_ports(
             terminal_properties,
         )];
 
+        // A redirected (non-terminal) std handle is not always duplicable — a
+        // NUL device or an already-consumed pipe end returns ERROR_INVALID_HANDLE.
+        // Skip that pipe port instead of panicking this thread, which would
+        // otherwise leave the vCPUs unstarted.
         if is_valid_handle(input_h) && !input_is_terminal {
-            ports.push(PortDescription::input_pipe(
-                "krun-stdin",
-                port_io::input_to_handle_dup(input_h).unwrap(),
-            ));
+            match port_io::input_to_handle_dup(input_h) {
+                Ok(p) => ports.push(PortDescription::input_pipe("krun-stdin", p)),
+                Err(e) => warn!("krun-stdin pipe unavailable, skipping: {e}"),
+            }
         }
 
         if is_valid_handle(output_h) && !output_is_terminal {
-            ports.push(PortDescription::output_pipe(
-                "krun-stdout",
-                port_io::output_to_handle_dup(output_h).unwrap(),
-            ));
-        };
+            match port_io::output_to_handle_dup(output_h) {
+                Ok(p) => ports.push(PortDescription::output_pipe("krun-stdout", p)),
+                Err(e) => warn!("krun-stdout pipe unavailable, skipping: {e}"),
+            }
+        }
 
         if is_valid_handle(err_h) && !error_is_terminal {
-            ports.push(PortDescription::output_pipe(
-                "krun-stderr",
-                port_io::output_to_handle_dup(err_h).unwrap(),
-            ));
+            match port_io::output_to_handle_dup(err_h) {
+                Ok(p) => ports.push(PortDescription::output_pipe("krun-stderr", p)),
+                Err(e) => warn!("krun-stderr pipe unavailable, skipping: {e}"),
+            }
         }
 
         Ok(ports)

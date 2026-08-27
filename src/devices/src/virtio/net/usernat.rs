@@ -48,6 +48,7 @@ use utils::windows::{AsRawFd, RawFd};
 
 use super::backend::{ConnectError, NetBackend, ReadError, WriteError};
 use super::egress::EgressPolicy;
+use super::sni::{self, SniResult};
 use super::write_virtio_net_hdr;
 
 /// Locally-administered MAC (the `02` high nibble marks it as such) for the
@@ -93,6 +94,26 @@ enum TcpFlowState {
     /// The guest sent FIN; we've ACKed it and the real socket's write half
     /// is shut down, but we may still be draining outbound data.
     CloseWait,
+}
+
+/// A port-443 flow whose guest-facing handshake is complete but whose
+/// egress decision isn't: the ClientHello's SNI hasn't fully arrived yet, so
+/// there's no real socket to connect (or refuse) until it does. The guest
+/// side of the handshake already happened -- see `EgressPolicy::has_hostname_rules`
+/// and `NatEngine::tcp_syn` -- so this only tracks what's needed to keep
+/// ACKing the guest and, once the hostname is known, to seamlessly promote
+/// into a real `TcpFlow` with the buffered bytes forwarded first.
+struct PendingSniFlow {
+    dst_addr: Ipv4Address,
+    /// Next sequence number expected from the guest (mirrors `TcpFlow`'s
+    /// field of the same name).
+    guest_next_seq: TcpSeqNumber,
+    /// This side's ISN, sent in the SYN-ACK; nothing else has been sent yet,
+    /// so both `send_una`/`send_next` a promoted `TcpFlow` would have are
+    /// always `local_isn + 1` at promotion time.
+    local_isn: TcpSeqNumber,
+    buffered: Vec<u8>,
+    since: Instant,
 }
 
 /// One NAT'd TCP connection: guest <-> this process is a real (hand-rolled)
@@ -150,6 +171,10 @@ struct NatEngine {
 
     guest_mac: Option<EthernetAddress>,
     tcp_flows: HashMap<TcpKey, TcpFlow>,
+    /// Port-443 flows waiting on their ClientHello's SNI before an egress
+    /// decision can be made; see `PendingSniFlow`. Disjoint from `tcp_flows`
+    /// -- a given `TcpKey` is in at most one of the two maps at a time.
+    pending_sni: HashMap<TcpKey, PendingSniFlow>,
     udp_flows: HashMap<UdpKey, UdpSocket>,
     /// UDP reply reader threads read into this via `UdpReadable` wakeups;
     /// buffer per-key so reads land on the flow that produced them.
@@ -157,14 +182,49 @@ struct NatEngine {
     /// Destination allow/deny rules, checked before a new flow's real
     /// socket is created. See `egress::EgressPolicy`.
     egress: EgressPolicy,
+    /// When set, a guest TCP connection to `GATEWAY_IP` on this port is
+    /// hairpinned to the host's own loopback on the same port instead of
+    /// being refused -- the guest's route to a host-side proxy (e.g. for
+    /// credential injection at the TLS layer) that doesn't require the
+    /// guest to know the host's real address. Unrelated to `egress`: this
+    /// is a fixed NAT redirect, not a policy decision.
+    gateway_proxy_port: Option<u16>,
 }
 
 const IDLE_FLOW_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a port-443 flow is allowed to sit waiting for its ClientHello
+/// before it's denied outright -- much shorter than `IDLE_FLOW_TIMEOUT`,
+/// since a real TLS client sends its ClientHello immediately after the
+/// handshake completes; this mainly catches non-TLS traffic on 443 or a
+/// stalled connection.
+const PENDING_SNI_TIMEOUT: Duration = Duration::from_secs(5);
+/// Upper bound on how much of a single flow's ClientHello is buffered while
+/// waiting for its SNI. Real ClientHellos are at most a few KiB; this is a
+/// generous cap against a flow that trickles bytes forever without ever
+/// completing one.
+const MAX_SNI_BUFFER: usize = 16 * 1024;
 /// How long to wait for an ACK before resending unacked data.
 const RETRANSMIT_TIMEOUT: Duration = Duration::from_millis(800);
 /// Poll interval used instead of the idle 30s wait whenever some flow has
 /// unacked data outstanding, so retransmission timeouts are noticed promptly.
 const RETRANSMIT_POLL: Duration = Duration::from_millis(200);
+
+/// Logs a single outbound-connection decision in a fixed, greppable format
+/// (`egress decision=ALLOW|DENY`) -- every call site that decides whether a
+/// guest connection proceeds goes through this, so "every outbound
+/// connection receives an observable ALLOW or DENY decision" holds
+/// uniformly across TCP/UDP/ICMP and both the IP- and hostname-based rules.
+fn log_egress_decision(proto: &str, allowed: bool, guest_port: u16, host: Option<&str>, dst_ip: Ipv4Addr, dst_port: u16) {
+    let verdict = if allowed { "ALLOW" } else { "DENY" };
+    match host {
+        Some(host) => info!(
+            "usernat: egress decision={verdict} proto={proto} guest={guest_port} host={host} dst={dst_ip}:{dst_port}"
+        ),
+        None => info!(
+            "usernat: egress decision={verdict} proto={proto} guest={guest_port} dst={dst_ip}:{dst_port}"
+        ),
+    }
+}
 
 impl NatEngine {
     fn run(mut self) {
@@ -227,6 +287,16 @@ impl NatEngine {
                 Some(t) => now.duration_since(*t) < IDLE_FLOW_TIMEOUT,
                 None => false,
             });
+
+        let stale: Vec<TcpKey> = self
+            .pending_sni
+            .iter()
+            .filter(|(_, pending)| now.duration_since(pending.since) >= PENDING_SNI_TIMEOUT)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            self.deny_pending(key, None, "timed out waiting for ClientHello");
+        }
     }
 
     /// Resends unacked data for any flow whose oldest outstanding byte has
@@ -380,10 +450,7 @@ impl NatEngine {
 
         if !self.udp_flows.contains_key(&key) {
             if !self.egress.is_allowed(key.dst_ip) {
-                info!(
-                    "usernat: egress blocked udp guest:{} -> {}:{}",
-                    key.guest_port, key.dst_ip, key.dst_port
-                );
+                log_egress_decision("udp", false, key.guest_port, None, key.dst_ip, key.dst_port);
                 return;
             }
             let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
@@ -397,6 +464,7 @@ impl NatEngine {
                 );
                 return;
             }
+            log_egress_decision("udp", true, key.guest_port, None, key.dst_ip, key.dst_port);
             self.spawn_udp_reader(key, &sock);
             self.udp_flows.insert(key, sock);
         }
@@ -556,10 +624,11 @@ impl NatEngine {
         };
 
         if !self.egress.is_allowed(ip.dst_addr) {
-            info!("usernat: egress blocked icmp guest -> {}", ip.dst_addr);
+            log_egress_decision("icmp", false, 0, None, ip.dst_addr, 0);
             self.send_icmp_dst_unreachable(ip, payload, guest_mac);
             return;
         }
+        log_egress_decision("icmp", true, 0, None, ip.dst_addr, 0);
 
         let dst = ip.dst_addr;
         let data = data.to_vec();
@@ -679,12 +748,20 @@ impl NatEngine {
             dst_port: tcp.dst_port,
         };
 
-        if tcp.control == TcpControl::Syn && !self.tcp_flows.contains_key(&key) {
+        if tcp.control == TcpControl::Syn
+            && !self.tcp_flows.contains_key(&key)
+            && !self.pending_sni.contains_key(&key)
+        {
             info!(
                 "usernat: tcp SYN guest:{} -> {}:{} seq={}",
                 key.guest_port, key.dst_ip, key.dst_port, tcp.seq_number
             );
             self.tcp_syn(key, ip.dst_addr, tcp);
+            return;
+        }
+
+        if self.pending_sni.contains_key(&key) {
+            self.handle_pending_sni(key, tcp);
             return;
         }
 
@@ -837,31 +914,77 @@ impl NatEngine {
     }
 
     fn tcp_syn(&mut self, key: TcpKey, dst_addr: Ipv4Address, tcp: TcpRepr) {
+        // The virtual gateway address isn't a real destination -- nothing on
+        // the host actually listens there -- except for one deliberate
+        // exception: a connection to the configured gateway proxy port is
+        // hairpinned to the host's own loopback, so the guest can reach a
+        // host-side proxy (e.g. for credential injection at the TLS layer)
+        // without needing to know the host's real address. Anything else
+        // aimed at the gateway is refused outright rather than left to fail
+        // via a real connect attempt that was never going to succeed.
+        if key.dst_ip == GATEWAY_IP {
+            match self.gateway_proxy_port {
+                Some(port) if port == key.dst_port => {
+                    let connect_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+                    if self.tcp_connect_and_establish(key, dst_addr, tcp, connect_addr) {
+                        log_egress_decision("tcp", true, key.guest_port, Some("<gateway-proxy>"), key.dst_ip, key.dst_port);
+                    }
+                }
+                _ => {
+                    log_egress_decision("tcp", false, key.guest_port, Some("<gateway>"), key.dst_ip, key.dst_port);
+                    self.send_tcp_rst_for_syn(key, dst_addr, tcp);
+                }
+            }
+            return;
+        }
+
+        // A CDN-backed hostname (github.com, anthropic.com, ...) has no
+        // stable IP set a CIDR rule could pin to, but it does always show up
+        // in the ClientHello's SNI. When hostname rules are configured, a
+        // port-443 flow's egress decision has to wait for that -- complete
+        // the guest-facing handshake now (so its TLS client actually sends
+        // the ClientHello), buffer what it sends until the SNI is known,
+        // then decide. See `handle_pending_sni`/`resolve_pending`.
+        if key.dst_port == 443 && self.egress.has_hostname_rules() {
+            self.tcp_syn_pending_sni(key, dst_addr, tcp);
+            return;
+        }
+
         if !self.egress.is_allowed(key.dst_ip) {
-            info!(
-                "usernat: egress blocked tcp guest:{} -> {}:{}",
-                key.guest_port, key.dst_ip, key.dst_port
-            );
+            log_egress_decision("tcp", false, key.guest_port, None, key.dst_ip, key.dst_port);
             self.send_tcp_rst_for_syn(key, dst_addr, tcp);
             return;
         }
 
-        let real = match TcpStream::connect_timeout(
-            &SocketAddr::new(IpAddr::V4(key.dst_ip), key.dst_port),
-            Duration::from_secs(5),
-        ) {
+        let connect_addr = SocketAddr::new(IpAddr::V4(key.dst_ip), key.dst_port);
+        if self.tcp_connect_and_establish(key, dst_addr, tcp, connect_addr) {
+            log_egress_decision("tcp", true, key.guest_port, None, key.dst_ip, key.dst_port);
+        }
+    }
+
+    /// Connects a real socket, spawns its reader, and completes the
+    /// guest-facing handshake (SYN-ACK) -- the common tail shared by a
+    /// normal allowed SYN and a gateway-proxy hairpin, which differ only in
+    /// which address the real socket actually connects to. Returns whether
+    /// the connection succeeded (the caller logs the ALLOW decision itself,
+    /// since what to log it *as* differs between the two callers).
+    fn tcp_connect_and_establish(
+        &mut self,
+        key: TcpKey,
+        dst_addr: Ipv4Address,
+        tcp: TcpRepr,
+        connect_addr: SocketAddr,
+    ) -> bool {
+        let real = match TcpStream::connect_timeout(&connect_addr, Duration::from_secs(5)) {
             Ok(real) => real,
             Err(e) => {
-                error!(
-                    "usernat: tcp connect to {}:{} failed: {e}",
-                    key.dst_ip, key.dst_port
-                );
-                return;
+                error!("usernat: tcp connect to {connect_addr} failed: {e}");
+                return false;
             }
         };
         info!(
-            "usernat: tcp connected to {}:{}, sending SYN-ACK to guest:{}",
-            key.dst_ip, key.dst_port, key.guest_port
+            "usernat: tcp connected to {connect_addr}, sending SYN-ACK to guest:{}",
+            key.guest_port
         );
         let _ = real.set_nonblocking(true);
 
@@ -886,7 +1009,7 @@ impl NatEngine {
         self.tcp_flows.insert(key, flow);
 
         let Some(guest_mac) = self.guest_mac else {
-            return;
+            return true;
         };
         let flow = self.tcp_flows.get(&key).unwrap();
         let syn_ack = TcpRepr {
@@ -904,6 +1027,210 @@ impl NatEngine {
             payload: &[],
         };
         self.emit_tcp(key, dst_addr, guest_mac, syn_ack);
+        true
+    }
+
+    /// Completes the guest-facing handshake for a port-443 flow without
+    /// opening a real socket yet -- mirrors the SYN-ACK half of `tcp_syn`'s
+    /// allowed path exactly, just without a `TcpFlow`/real connection to go
+    /// with it (there's nothing to connect to until the SNI names it).
+    fn tcp_syn_pending_sni(&mut self, key: TcpKey, dst_addr: Ipv4Address, tcp: TcpRepr) {
+        let local_isn = rand_isn();
+        self.pending_sni.insert(
+            key,
+            PendingSniFlow {
+                dst_addr,
+                guest_next_seq: tcp.seq_number + 1,
+                local_isn,
+                buffered: Vec::new(),
+                since: Instant::now(),
+            },
+        );
+
+        let Some(guest_mac) = self.guest_mac else {
+            return;
+        };
+        let pending = self.pending_sni.get(&key).unwrap();
+        let syn_ack = TcpRepr {
+            src_port: key.dst_port,
+            dst_port: key.guest_port,
+            control: TcpControl::Syn,
+            seq_number: local_isn,
+            ack_number: Some(pending.guest_next_seq),
+            window_len: TCP_WINDOW,
+            window_scale: None,
+            max_seg_size: Some((MTU - 40) as u16),
+            sack_permitted: false,
+            sack_ranges: [None, None, None],
+            timestamp: None,
+            payload: &[],
+        };
+        self.emit_tcp(key, dst_addr, guest_mac, syn_ack);
+    }
+
+    /// Feeds one incoming segment for a flow still waiting on its SNI:
+    /// buffers any payload, keeps the guest's TCP stack moving with a plain
+    /// ACK while undecided, and re-attempts the ClientHello parse after
+    /// every append until it resolves one way or the other.
+    fn handle_pending_sni(&mut self, key: TcpKey, tcp: TcpRepr) {
+        if tcp.control == TcpControl::Rst {
+            info!(
+                "usernat: tcp RST guest:{} <- {}:{} (before SNI resolved)",
+                key.guest_port, key.dst_ip, key.dst_port
+            );
+            self.pending_sni.remove(&key);
+            return;
+        }
+
+        let Some(pending) = self.pending_sni.get_mut(&key) else {
+            return;
+        };
+        if !tcp.payload.is_empty() {
+            if tcp.seq_number == pending.guest_next_seq {
+                pending.buffered.extend_from_slice(tcp.payload);
+                pending.guest_next_seq = pending.guest_next_seq + tcp.payload.len();
+            } else {
+                warn!(
+                    "usernat: tcp guest:{} -> {}:{} unexpected seq during SNI wait, dropping segment",
+                    key.guest_port, key.dst_ip, key.dst_port
+                );
+            }
+        }
+
+        if tcp.control == TcpControl::Fin {
+            info!(
+                "usernat: tcp FIN guest:{} <- {}:{} (before SNI resolved)",
+                key.guest_port, key.dst_ip, key.dst_port
+            );
+            self.pending_sni.remove(&key);
+            return;
+        }
+
+        let pending = self.pending_sni.get(&key).unwrap();
+        match sni::parse_client_hello_sni(&pending.buffered) {
+            SniResult::Incomplete if pending.buffered.len() >= MAX_SNI_BUFFER => {
+                self.deny_pending(key, None, "sni parse budget exceeded");
+            }
+            SniResult::Incomplete => self.ack_pending(key),
+            SniResult::NotTls => self.deny_pending(key, None, "not a TLS ClientHello"),
+            SniResult::Found(host) => self.resolve_pending(key, host),
+        }
+    }
+
+    /// ACKs everything buffered so far without deciding anything yet, so the
+    /// guest's TCP stack keeps sending the rest of its ClientHello instead
+    /// of stalling on an unacked segment.
+    fn ack_pending(&mut self, key: TcpKey) {
+        let Some(guest_mac) = self.guest_mac else {
+            return;
+        };
+        let Some(pending) = self.pending_sni.get(&key) else {
+            return;
+        };
+        let ack = TcpRepr {
+            src_port: key.dst_port,
+            dst_port: key.guest_port,
+            control: TcpControl::None,
+            seq_number: pending.local_isn + 1,
+            ack_number: Some(pending.guest_next_seq),
+            window_len: TCP_WINDOW,
+            window_scale: None,
+            max_seg_size: None,
+            sack_permitted: false,
+            sack_ranges: [None, None, None],
+            timestamp: None,
+            payload: &[],
+        };
+        self.emit_tcp(key, key.dst_ip, guest_mac, ack);
+    }
+
+    /// Denies a pending flow: logs the decision, tears it down, and RSTs the
+    /// guest immediately (the handshake already completed, so -- unlike a
+    /// denied SYN -- this can't just skip completing it; a clean RST is the
+    /// equivalent "refused" signal at this stage).
+    fn deny_pending(&mut self, key: TcpKey, host: Option<&str>, reason: &str) {
+        log_egress_decision("tcp", false, key.guest_port, host, key.dst_ip, key.dst_port);
+        let Some(pending) = self.pending_sni.remove(&key) else {
+            return;
+        };
+        warn!(
+            "usernat: sni: denying guest:{} -> {}:{}: {reason}",
+            key.guest_port, key.dst_ip, key.dst_port
+        );
+        let Some(guest_mac) = self.guest_mac else {
+            return;
+        };
+        let rst = TcpRepr {
+            src_port: key.dst_port,
+            dst_port: key.guest_port,
+            control: TcpControl::Rst,
+            seq_number: pending.local_isn + 1,
+            ack_number: Some(pending.guest_next_seq),
+            window_len: 0,
+            window_scale: None,
+            max_seg_size: None,
+            sack_permitted: false,
+            sack_ranges: [None, None, None],
+            timestamp: None,
+            payload: &[],
+        };
+        self.emit_tcp(key, pending.dst_addr, guest_mac, rst);
+    }
+
+    /// A complete ClientHello was parsed and its SNI (if any) is known: make
+    /// the actual egress decision, and on ALLOW connect the real socket and
+    /// promote this into a normal `TcpFlow`, forwarding the buffered
+    /// ClientHello bytes first so the destination sees exactly what the
+    /// guest sent.
+    fn resolve_pending(&mut self, key: TcpKey, host: Option<String>) {
+        // A real ClientHello with no SNI at all can't be matched against a
+        // hostname allowlist -- fail closed, same as any other destination
+        // not on it.
+        let allowed = host.as_deref().is_some_and(|h| self.egress.is_hostname_allowed(h));
+        log_egress_decision("tcp", allowed, key.guest_port, host.as_deref(), key.dst_ip, key.dst_port);
+        if !allowed {
+            self.deny_pending(key, host.as_deref(), "hostname not allowed");
+            return;
+        }
+
+        let Some(pending) = self.pending_sni.remove(&key) else {
+            return;
+        };
+        let real = match TcpStream::connect_timeout(
+            &SocketAddr::new(IpAddr::V4(key.dst_ip), key.dst_port),
+            Duration::from_secs(5),
+        ) {
+            Ok(real) => real,
+            Err(e) => {
+                error!(
+                    "usernat: tcp connect to {}:{} failed after sni allow: {e}",
+                    key.dst_ip, key.dst_port
+                );
+                return;
+            }
+        };
+        let _ = real.set_nonblocking(true);
+        self.spawn_tcp_reader(key, &real);
+
+        let mut flow = TcpFlow {
+            state: TcpFlowState::Established,
+            real,
+            guest_next_seq: pending.guest_next_seq,
+            send_una: pending.local_isn + 1,
+            send_next: pending.local_isn + 1,
+            send_buffer: Vec::new(),
+            guest_window: TCP_WINDOW as u32,
+            last_send_time: None,
+            close_pending: false,
+            last_activity: Instant::now(),
+        };
+        if let Err(e) = flow.real.write_all(&pending.buffered) {
+            error!(
+                "usernat: tcp write of buffered ClientHello to {}:{} failed: {e}",
+                key.dst_ip, key.dst_port
+            );
+        }
+        self.tcp_flows.insert(key, flow);
     }
 
     /// Refuses a blocked SYN with an immediate RST-ACK rather than
@@ -1187,7 +1514,7 @@ pub struct UserNat {
 }
 
 impl UserNat {
-    pub fn new(egress: EgressPolicy) -> Result<Self, ConnectError> {
+    pub fn new(egress: EgressPolicy, gateway_proxy_port: Option<u16>) -> Result<Self, ConnectError> {
         let ready_evt = EventFd::new(utils::eventfd::EFD_NONBLOCK).map_err(ConnectError::UserNat)?;
         let (to_nat_tx, events_rx) = channel();
         let (to_guest_tx, from_nat_rx) = channel();
@@ -1199,9 +1526,11 @@ impl UserNat {
             guest_ready: ready_evt.try_clone().map_err(ConnectError::UserNat)?,
             guest_mac: None,
             tcp_flows: HashMap::new(),
+            pending_sni: HashMap::new(),
             udp_flows: HashMap::new(),
             udp_last_activity: HashMap::new(),
             egress,
+            gateway_proxy_port,
         };
         thread::Builder::new()
             .name("virtio-net usernat".into())

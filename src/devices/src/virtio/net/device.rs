@@ -77,9 +77,11 @@ pub enum VirtioNetBackend {
     Tap(String),
     /// Userspace NAT backend (Windows): a smoltcp-based virtual Ethernet/IP
     /// stack with DHCP/ARP/NAT, entirely in-process. See `super::usernat`.
-    /// Carries the egress allow/deny policy to enforce on outbound flows.
+    /// Carries the egress allow/deny policy to enforce on outbound flows,
+    /// plus an optional port on the virtual gateway to hairpin to the
+    /// host's own loopback (see `usernat::NatEngine::gateway_proxy_port`).
     #[cfg(windows)]
-    UserNat(EgressPolicy),
+    UserNat(EgressPolicy, Option<u16>),
 }
 
 pub struct Net {

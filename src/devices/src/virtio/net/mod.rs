@@ -17,6 +17,8 @@ pub mod device;
 pub mod egress;
 #[cfg(windows)]
 mod icmp_win;
+#[cfg(windows)]
+mod sni;
 #[cfg(target_os = "linux")]
 mod tap;
 #[cfg(unix)]

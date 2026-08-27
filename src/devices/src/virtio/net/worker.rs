@@ -80,8 +80,8 @@ impl NetWorker {
                 Box::new(Tap::new(tap_name, _vnet_features)?) as Box<dyn NetBackend + Send>
             }
             #[cfg(windows)]
-            VirtioNetBackend::UserNat(egress) => {
-                Box::new(UserNat::new(egress)?) as Box<dyn NetBackend + Send>
+            VirtioNetBackend::UserNat(egress, gateway_proxy_port) => {
+                Box::new(UserNat::new(egress, gateway_proxy_port)?) as Box<dyn NetBackend + Send>
             }
         };
 

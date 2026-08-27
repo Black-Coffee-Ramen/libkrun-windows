@@ -313,6 +313,16 @@ pub fn configure_system(
     if pvh {
         #[cfg(all(not(feature = "tee"), target_os = "linux"))]
         configure_pvh(guest_mem, arch_memory_info, cmdline_addr, initrd)?;
+
+        // The legacy-boot branch below writes the ACPI tables via
+        // `configure_64bit_boot`; the PVH branch must do it too. A kernel built
+        // with `CONFIG_X86_MPPARSE=n` (Alpine's `virt` kernel) ignores the
+        // mptable and, with no ACPI MADT, brings up "NULL legacy PIC" / no
+        // IO-APIC — every device `request_irq()` (virtio-mmio, i8042, rtc)
+        // then fails with -EINVAL. Windows only ever boots via PVH here; the
+        // Linux PVH path keeps relying on the mptable.
+        #[cfg(target_os = "windows")]
+        acpi::setup_acpi_tables(guest_mem, num_cpus)?;
     } else {
         configure_64bit_boot(
             guest_mem,
