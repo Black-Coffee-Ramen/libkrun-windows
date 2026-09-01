@@ -457,6 +457,24 @@ impl NatEngine {
             dst_port: udp.dst_port,
         };
 
+        let is_resolver_flow = key.dst_port == 53 && key.dst_ip == DNS_IP;
+
+        // Shape policy for the resolver carve-out: every datagram (not just
+        // the first) must be a single bounded A/AAAA question, so plain
+        // UDP/53 can't be used as a high-bandwidth tunnel. See
+        // `dnscache::inspect_query`. A slow QNAME-label/timing channel for
+        // legitimate lookups necessarily remains (documented residual).
+        if is_resolver_flow {
+            if let Err(reason) = dnscache::inspect_query(packet.payload()) {
+                log_egress_decision("udp", false, key.guest_port, None, key.dst_ip, key.dst_port);
+                trace!(
+                    "usernat: dns query from guest:{} rejected by shape policy: {reason}",
+                    key.guest_port
+                );
+                return;
+            }
+        }
+
         if !self.udp_flows.contains_key(&key) {
             // UDP carries no hostname to check, so under a hostname allowlist
             // it is default-deny unless a CIDR rule covers it (QUIC on
@@ -466,7 +484,7 @@ impl NatEngine {
             // very names the allowlist permits. An explicit deny rule still
             // applies to it. DNS-based exfiltration through this path
             // remains an unsolved limitation.
-            let allowed = if key.dst_port == 53 && key.dst_ip == DNS_IP {
+            let allowed = if is_resolver_flow {
                 !self.egress.is_denied(key.dst_ip)
             } else {
                 self.egress.is_allowed_without_hostname(key.dst_ip)
@@ -474,6 +492,32 @@ impl NatEngine {
             if !allowed {
                 log_egress_decision("udp", false, key.guest_port, None, key.dst_ip, key.dst_port);
                 return;
+            }
+            // Cap concurrent resolver flows: one OS socket + reader thread
+            // each, so an unbounded fan-out of DNS source ports is itself a
+            // channel. Non-DNS UDP flows are unaffected.
+            if is_resolver_flow {
+                let dns_flows = self
+                    .udp_flows
+                    .keys()
+                    .filter(|k| k.dst_port == 53 && k.dst_ip == DNS_IP)
+                    .count();
+                if !dnscache::dns_flow_budget_ok(dns_flows) {
+                    log_egress_decision(
+                        "udp",
+                        false,
+                        key.guest_port,
+                        None,
+                        key.dst_ip,
+                        key.dst_port,
+                    );
+                    trace!(
+                        "usernat: dns flow cap ({}) reached, dropping new flow from guest:{}",
+                        dnscache::MAX_DNS_FLOWS,
+                        key.guest_port
+                    );
+                    return;
+                }
             }
             let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
                 error!("usernat: udp bind failed for {}:{}", key.dst_ip, key.dst_port);
@@ -563,10 +607,24 @@ impl NatEngine {
         let Some(guest_mac) = self.guest_mac else {
             return;
         };
-        let n = data.len();
+        // Bound the resolver reply forwarded to the guest so it can't serve
+        // as a high-bandwidth downlink. `record_response` above already saw
+        // the full bytes, so A-record binding is unaffected -- this only
+        // trims what the guest receives. A normal A/AAAA answer is well
+        // under the cap, so this is a no-op for real lookups.
+        let guest_data: &[u8] = if key.dst_port == 53 && key.dst_ip == DNS_IP {
+            data.get(..dnscache::MAX_DNS_RESPONSE_LEN).unwrap_or(&data)
+        } else {
+            &data
+        };
+        let n = guest_data.len();
         trace!(
-            "usernat: udp reply {}:{} -> guest:{} ({} bytes)",
-            key.dst_ip, key.dst_port, key.guest_port, n
+            "usernat: udp reply {}:{} -> guest:{} ({} bytes, {} received)",
+            key.dst_ip,
+            key.dst_port,
+            key.guest_port,
+            n,
+            data.len()
         );
         let udp_repr = UdpRepr {
             src_port: key.dst_port,
@@ -587,7 +645,7 @@ impl NatEngine {
                 &ip_repr.src_addr.into(),
                 &ip_repr.dst_addr.into(),
                 n,
-                |b| b.copy_from_slice(&data),
+                |b| b.copy_from_slice(guest_data),
                 &checksum_caps,
             );
         });
