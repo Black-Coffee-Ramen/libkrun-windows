@@ -1117,18 +1117,43 @@ pub fn build_microvm(
         thread::Builder::new()
             .name("serial-in".into())
             .spawn(move || {
-                let mut input = unsafe { File::from_raw_handle(input_handle.as_raw_handle()) };
-                let mut buf = [0u8; 64];
-                loop {
-                    match input.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            if serial.lock().unwrap().enqueue_raw_input(&buf[..n]).is_err() {
-                                break;
+                let handle = input_handle.as_raw_handle();
+                if utils::windows::ConsoleInput::is_console(handle) {
+                    // A console input handle in ENABLE_VIRTUAL_TERMINAL_INPUT
+                    // mode does not reliably surface single key-downs through
+                    // `ReadFile` (keystrokes stall until the next input event);
+                    // pull raw INPUT_RECORDs and translate them instead. The
+                    // console read blocks without holding the serial lock,
+                    // which is only taken to enqueue the produced bytes.
+                    let mut console = utils::windows::ConsoleInput::new(handle);
+                    let mut bytes = Vec::with_capacity(128);
+                    loop {
+                        bytes.clear();
+                        match console.read_blocking(&mut bytes) {
+                            Ok(()) if bytes.is_empty() => break,
+                            Ok(()) => {
+                                if serial.lock().unwrap().enqueue_raw_input(&bytes).is_err() {
+                                    break;
+                                }
                             }
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
                         }
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(_) => break,
+                    }
+                } else {
+                    let mut input = unsafe { File::from_raw_handle(handle) };
+                    let mut buf = [0u8; 64];
+                    loop {
+                        match input.read(&mut buf) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                if serial.lock().unwrap().enqueue_raw_input(&buf[..n]).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
+                        }
                     }
                 }
             })
@@ -2189,7 +2214,12 @@ fn attach_legacy_devices(
 /// lifetime; there's no cancellation since the only way to unblock the
 /// underlying `WaitForSingleObject` is to signal the same event.
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-fn spawn_irq_bridge(evt: utils::eventfd::EventFd, irq: u32, intc: IrqChip) {
+fn spawn_irq_bridge(
+    evt: utils::eventfd::EventFd,
+    irq: u32,
+    intc: IrqChip,
+    mut waker: crate::vstate::IdleIrqWaker,
+) {
     thread::Builder::new()
         .name(format!("irq_bridge_{irq}"))
         .spawn(move || {
@@ -2200,13 +2230,19 @@ fn spawn_irq_bridge(evt: utils::eventfd::EventFd, irq: u32, intc: IrqChip) {
                 if let Err(e) = intc.lock().unwrap().set_irq(Some(irq), None) {
                     error!("irq_bridge_{irq}: set_irq failed: {e:?}");
                 }
+                // `set_irq` above only requested the interrupt; on WHP that
+                // does not wake a vCPU blocked in HLT (an idle shell), so
+                // without this a keystroke's IRQ sits pending until the 2 s
+                // PIT stall watchdog. Nudge the BSP so the run loop re-enters
+                // `WHvRunVirtualProcessor` and delivers it now.
+                waker.wake_bsp();
             }
         })
         .expect("failed to spawn IRQ bridge thread");
 }
 
 fn attach_legacy_devices(
-    _vm: &Vm,
+    vm: &Vm,
     _split_irqchip: bool,
     pio_device_manager: &mut PortIODeviceManager,
     mmio_device_manager: &mut MMIODeviceManager,
@@ -2233,7 +2269,7 @@ fn attach_legacy_devices(
             (&pio_device_manager.com_evt_4, 3),
         ] {
             let evt = evt.try_clone().map_err(Error::EventFd).map_err(StartMicrovmError::Internal)?;
-            spawn_irq_bridge(evt, irq, intc.clone());
+            spawn_irq_bridge(evt, irq, intc.clone(), vm.idle_irq_waker());
         }
     }
 
@@ -2623,6 +2659,19 @@ fn autoconfigure_console_ports(
             None
         };
 
+        // `GetConsoleScreenBufferInfo` (the window-size query behind
+        // `term_handle`) only accepts a screen-buffer, i.e. *output*, handle;
+        // on the console input handle it fails with ERROR_INVALID_HANDLE. Raw
+        // mode, by contrast, is a property of the input buffer, so the two
+        // need different handles.
+        let term_out_h = if output_is_terminal {
+            Some(SendHandle::new(output_h))
+        } else if error_is_terminal {
+            Some(SendHandle::new(err_h))
+        } else {
+            None
+        };
+
         let forwarding_sigint = false;
         let console_input = if input_is_terminal {
             Some(port_io::input_to_handle_dup(input_h).unwrap())
@@ -2636,7 +2685,7 @@ fn autoconfigure_console_ports(
             Some(port_io::output_to_log_as_err())
         };
 
-        let terminal_properties = term_h
+        let terminal_properties = term_out_h
             .map(|h| port_io::term_handle(h.as_raw_handle()).unwrap())
             .unwrap_or_else(|| port_io::term_fixed_size(0, 0));
 

@@ -57,6 +57,7 @@ const MAX_HOSTS: usize = 512;
 const MAX_IPS_PER_HOST: usize = 16;
 
 const TYPE_A: u16 = 1;
+const TYPE_AAAA: u16 = 28;
 const CLASS_IN: u16 = 1;
 
 struct Binding {
@@ -309,6 +310,134 @@ pub fn evaluate_sni_flow(
         return Err("destination ip not a resolved address for hostname");
     }
     Ok(())
+}
+
+// ---- outbound DNS query shape / capacity policy (Option C hardening) ----
+//
+// The resolver carve-out in `usernat::handle_udp` lets the guest talk plain
+// UDP/53 to the configured resolver so it can resolve the very names an
+// allowlist permits. Left unconstrained that is an unrestricted bidirectional
+// data channel (arbitrary QNAME payloads out, arbitrary record types back).
+// These three controls shrink it to "normal address lookups only" without
+// changing what `record_response`/`evaluate_sni_flow` do: query shape+size,
+// concurrent-flow count, and forwarded-response size. A slow QNAME-label /
+// timing channel for legitimate A/AAAA lookups necessarily remains and is a
+// documented residual.
+
+/// Largest decoded (dotted) question name we will forward to the resolver.
+/// A real hostname is well under this; anything longer is almost certainly
+/// a tunnel label stuffed with payload.
+pub(super) const MAX_DNS_QNAME_LEN: usize = 128;
+/// Largest whole outbound DNS query datagram. 512 is the classic RFC 1035
+/// UDP limit; an A/AAAA question is ~30-60 bytes, so this only rejects
+/// EDNS0-inflated or payload-stuffed datagrams.
+pub(super) const MAX_DNS_QUERY_LEN: usize = 512;
+/// Largest resolver response forwarded back to the guest. `record_response`
+/// still sees the full bytes first, so A-record binding is unaffected; this
+/// only bounds the downlink. A normal A/AAAA answer is a few hundred bytes.
+pub(super) const MAX_DNS_RESPONSE_LEN: usize = 512;
+/// Most concurrent resolver flows (one OS socket + reader thread each) the
+/// guest may hold open. Non-DNS UDP flows are not affected by this.
+pub(super) const MAX_DNS_FLOWS: usize = 32;
+
+/// Whether a new resolver flow may be created, given how many already exist.
+/// Pure arithmetic so it is unit-testable without spawning real sockets.
+pub(super) fn dns_flow_budget_ok(existing_dns_flows: usize) -> bool {
+    existing_dns_flows < MAX_DNS_FLOWS
+}
+
+/// Validate a guest DNS *query* datagram before it is forwarded to the
+/// resolver. `Ok(())` = forward it; `Err(reason)` = drop it silently (the
+/// reason is a short static string for the trace log).
+///
+/// Enforces: single well-formed question, `QCLASS == IN`, `QTYPE` is `A` or
+/// `AAAA` only, decoded name <= [`MAX_DNS_QNAME_LEN`], whole datagram <=
+/// [`MAX_DNS_QUERY_LEN`]. Panic-free, allocation-free, fail-closed on any
+/// malformed input (including compression-pointer loops and out-of-bounds
+/// offsets, via the same bounds as [`read_name`]).
+pub(super) fn inspect_query(msg: &[u8]) -> Result<(), &'static str> {
+    if msg.len() < 12 {
+        return Err("short header");
+    }
+    if msg.len() > MAX_DNS_QUERY_LEN {
+        return Err("query datagram too large");
+    }
+    let flags = u16::from_be_bytes([msg[2], msg[3]]);
+    if flags & 0x8000 != 0 {
+        return Err("QR set (not a query)");
+    }
+    if (flags >> 11) & 0x0f != 0 {
+        return Err("non-zero OPCODE");
+    }
+    let qdcount = u16::from_be_bytes([msg[4], msg[5]]);
+    if qdcount != 1 {
+        return Err("QDCOUNT != 1");
+    }
+
+    let (qname_len, after) = read_name_len(msg, 12).ok_or("malformed question name")?;
+    if qname_len > MAX_DNS_QNAME_LEN {
+        return Err("question name too long");
+    }
+    let qtype = be16(msg, after).ok_or("truncated question")?;
+    let qclass = be16(msg, after + 2).ok_or("truncated question")?;
+    if qclass != CLASS_IN {
+        return Err("QCLASS != IN");
+    }
+    if qtype != TYPE_A && qtype != TYPE_AAAA {
+        return Err("QTYPE not A/AAAA");
+    }
+    Ok(())
+}
+
+/// Like [`read_name`] but only computes the decoded dotted length and the
+/// end offset, without allocating. Same 32-pointer-jump / 127-label bounds
+/// and same graphic-ASCII label-byte requirement.
+fn read_name_len(msg: &[u8], start: usize) -> Option<(usize, usize)> {
+    let mut dotted = 0usize;
+    let mut labels = 0usize;
+    let mut pos = start;
+    let mut end_after: Option<usize> = None;
+    let mut jumps = 0usize;
+
+    loop {
+        let len = *msg.get(pos)? as usize;
+        match len & 0xc0 {
+            0x00 => {
+                if len == 0 {
+                    pos += 1;
+                    break;
+                }
+                let label = msg.get(pos + 1..pos.checked_add(1 + len)?)?;
+                if !label.iter().all(|&b| (0x21..=0x7e).contains(&b)) {
+                    return None;
+                }
+                if labels > 0 {
+                    dotted += 1;
+                }
+                dotted += len;
+                labels += 1;
+                pos += 1 + len;
+            }
+            0xc0 => {
+                let lo = *msg.get(pos + 1)? as usize;
+                let ptr = ((len & 0x3f) << 8) | lo;
+                if end_after.is_none() {
+                    end_after = Some(pos + 2);
+                }
+                jumps += 1;
+                if jumps > 32 || ptr >= msg.len() {
+                    return None;
+                }
+                pos = ptr;
+            }
+            _ => return None,
+        }
+        if labels > 127 {
+            return None;
+        }
+    }
+
+    Some((dotted, end_after.unwrap_or(pos)))
 }
 
 #[cfg(test)]
@@ -693,5 +822,180 @@ mod tests {
             t0(),
         )
         .is_err());
+    }
+
+    // ---- inspect_query: outbound DNS query shape policy ----
+
+    /// Minimal well-formed query: header (QR=0, RD=1), one question for
+    /// `qname` with the given type, class IN.
+    fn build_query(qname: &str, qtype: u16) -> Vec<u8> {
+        let mut m = Vec::new();
+        m.extend_from_slice(&0x1234u16.to_be_bytes()); // id
+        m.extend_from_slice(&0x0100u16.to_be_bytes()); // QR=0, OPCODE=0, RD=1
+        m.extend_from_slice(&1u16.to_be_bytes()); // qdcount
+        m.extend_from_slice(&0u16.to_be_bytes()); // ancount
+        m.extend_from_slice(&0u16.to_be_bytes()); // nscount
+        m.extend_from_slice(&0u16.to_be_bytes()); // arcount
+        push_name(&mut m, qname);
+        m.extend_from_slice(&qtype.to_be_bytes());
+        m.extend_from_slice(&CLASS_IN.to_be_bytes());
+        m
+    }
+
+    #[test]
+    fn inspect_query_accepts_normal_a_and_aaaa() {
+        assert_eq!(
+            inspect_query(&build_query("api.github.com", TYPE_A)),
+            Ok(())
+        );
+        assert_eq!(
+            inspect_query(&build_query("api.anthropic.com", TYPE_AAAA)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn inspect_query_rejects_disallowed_record_types() {
+        for (name, qt) in [
+            ("txt", 16u16), // TXT
+            ("null", 10),   // NULL
+            ("any", 255),   // ANY / *
+            ("cname", 5),   // CNAME
+            ("mx", 15),     // MX
+            ("ns", 2),      // NS
+            ("soa", 6),     // SOA
+            ("srv", 33),    // SRV
+        ] {
+            assert!(
+                inspect_query(&build_query(&format!("{name}.example"), qt)).is_err(),
+                "qtype {qt} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn inspect_query_rejects_responses_and_bad_headers() {
+        // QR=1
+        let mut r = build_query("api.github.com", TYPE_A);
+        r[2] |= 0x80;
+        assert!(inspect_query(&r).is_err());
+
+        // non-zero OPCODE (opcode 1 = IQUERY, bits 11..14 of the flags word)
+        let mut op = build_query("api.github.com", TYPE_A);
+        op[2] |= 0x08;
+        assert!(inspect_query(&op).is_err());
+
+        // QDCOUNT != 1
+        let mut q0 = build_query("api.github.com", TYPE_A);
+        q0[4] = 0;
+        q0[5] = 0;
+        assert!(inspect_query(&q0).is_err());
+        let mut q2 = build_query("api.github.com", TYPE_A);
+        q2[5] = 2;
+        assert!(inspect_query(&q2).is_err());
+
+        // QCLASS != IN (CH = 3)
+        let mut ch = build_query("api.github.com", TYPE_A);
+        let n = ch.len();
+        ch[n - 1] = 3;
+        assert!(inspect_query(&ch).is_err());
+
+        // too short to be a header
+        assert!(inspect_query(&[0u8; 8]).is_err());
+        assert!(inspect_query(&[]).is_err());
+    }
+
+    #[test]
+    fn inspect_query_rejects_truncated_question() {
+        let full = build_query("api.github.com", TYPE_A);
+        // Cut off inside the QTYPE/QCLASS trailer.
+        assert!(inspect_query(&full[..full.len() - 3]).is_err());
+        // Cut off inside the name.
+        assert!(inspect_query(&full[..14]).is_err());
+    }
+
+    #[test]
+    fn inspect_query_rejects_overlong_qname() {
+        // 4 labels of 40 chars -> decoded length 163 > MAX_DNS_QNAME_LEN,
+        // label count (4) well under the 127 bound and datagram well under
+        // MAX_DNS_QUERY_LEN, so this hits the name-length branch specifically.
+        let label = "a".repeat(40);
+        let name = [label.as_str(); 4].join(".");
+        let q = build_query(&name, TYPE_A);
+        assert!(q.len() <= MAX_DNS_QUERY_LEN);
+        assert_eq!(inspect_query(&q), Err("question name too long"));
+    }
+
+    #[test]
+    fn inspect_query_rejects_overlong_datagram() {
+        let mut q = build_query("api.github.com", TYPE_A);
+        q.extend(std::iter::repeat(0u8).take(MAX_DNS_QUERY_LEN));
+        assert_eq!(inspect_query(&q), Err("query datagram too large"));
+    }
+
+    #[test]
+    fn inspect_query_rejects_compression_loop_without_hanging() {
+        // header + two pointers at offsets 12 and 14 aimed at each other,
+        // then a QTYPE/QCLASS so the datagram is otherwise plausible.
+        let mut m = vec![0u8; 12];
+        m[3] = 0x00; // QR=0
+        m[5] = 1; // qdcount
+        m.extend_from_slice(&[0xc0, 14]); // offset 12 -> 14
+        m.extend_from_slice(&[0xc0, 12]); // offset 14 -> 12
+        m.extend_from_slice(&TYPE_A.to_be_bytes());
+        m.extend_from_slice(&CLASS_IN.to_be_bytes());
+        assert!(inspect_query(&m).is_err());
+    }
+
+    #[test]
+    fn inspect_query_rejects_out_of_bounds_pointer() {
+        let mut m = vec![0u8; 12];
+        m[5] = 1; // qdcount
+        m.extend_from_slice(&[0xc0, 0xff]); // offset 12 -> 255, past end
+        m.extend_from_slice(&TYPE_A.to_be_bytes());
+        m.extend_from_slice(&CLASS_IN.to_be_bytes());
+        assert!(inspect_query(&m).is_err());
+    }
+
+    #[test]
+    fn inspect_query_rejects_binary_label_bytes() {
+        // A label full of NULs is not a normal hostname; classic tunneling.
+        let mut m = vec![0u8; 12];
+        m[5] = 1;
+        m.push(8);
+        m.extend_from_slice(&[0u8; 8]);
+        m.push(0);
+        m.extend_from_slice(&TYPE_A.to_be_bytes());
+        m.extend_from_slice(&CLASS_IN.to_be_bytes());
+        assert!(inspect_query(&m).is_err());
+    }
+
+    #[test]
+    fn dns_flow_budget_matches_the_cap() {
+        assert!(dns_flow_budget_ok(0));
+        assert!(dns_flow_budget_ok(MAX_DNS_FLOWS - 1)); // 31 existing -> allowed
+        assert!(!dns_flow_budget_ok(MAX_DNS_FLOWS)); // 32 existing -> denied
+        assert!(!dns_flow_budget_ok(MAX_DNS_FLOWS + 100));
+    }
+
+    #[test]
+    fn response_bounding_math_keeps_cache_input_whole() {
+        // The forwarding cap is `data.get(..MAX_DNS_RESPONSE_LEN)`; model it
+        // here and confirm record_response still binds from the full bytes.
+        let ip = Ipv4Addr::new(20, 207, 73, 85);
+        let mut full = build_response("api.github.com", &[(ip, 300)]);
+        full.extend(std::iter::repeat(0u8).take(MAX_DNS_RESPONSE_LEN)); // pad past the cap
+
+        let mut c = DnsCache::new();
+        let now = t0();
+        c.record_response(&full, now); // full bytes -> binding still created
+        assert!(c.is_bound("api.github.com", ip, now));
+
+        let forwarded: &[u8] = full.get(..MAX_DNS_RESPONSE_LEN).unwrap_or(&full);
+        assert_eq!(forwarded.len(), MAX_DNS_RESPONSE_LEN);
+
+        let small = build_response("x.example", &[(ip, 300)]);
+        let small_forwarded: &[u8] = small.get(..MAX_DNS_RESPONSE_LEN).unwrap_or(&small);
+        assert_eq!(small_forwarded.len(), small.len()); // short response unchanged
     }
 }
