@@ -1,9 +1,10 @@
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, ErrorKind, IsTerminal};
 use std::mem::MaybeUninit;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, OwnedHandle, RawHandle};
 use utils::eventfd::EventFd;
-use utils::windows::AsRawFd;
+use utils::windows::{AsRawFd, ConsoleInput};
 use vm_memory::VolatileSlice;
 use vm_memory::bitmap::Bitmap;
 use windows_sys::Win32::{
@@ -20,7 +21,15 @@ use super::{PortInput, PortInputEmpty, PortOutput, PortTerminalProperties};
 pub fn input_to_handle_dup(
     handle: *mut core::ffi::c_void,
 ) -> io::Result<Box<dyn PortInput + Send>> {
-    Ok(Box::new(PortInputHandle(dup_handle(handle)?)))
+    let owned = dup_handle(handle)?;
+    // A real console input handle is read through `ReadConsoleInputW`: with
+    // `ENABLE_VIRTUAL_TERMINAL_INPUT` set, `ReadFile` does not reliably deliver
+    // single key-downs. A redirected pipe/file keeps the plain `ReadFile` path.
+    if ConsoleInput::is_console(owned.as_raw_handle()) {
+        Ok(Box::new(PortInputConsole::new(owned)))
+    } else {
+        Ok(Box::new(PortInputHandle(owned)))
+    }
 }
 
 pub fn term_handle(
@@ -93,6 +102,56 @@ impl PortInput for PortInputHandle {
 
     fn wait_until_readable(&self, stopfd: Option<&EventFd>) {
         let mut handles = vec![self.as_raw_handle()];
+        if let Some(s) = stopfd {
+            handles.push(s.as_raw_fd());
+        }
+        wait_for_handles(&handles);
+    }
+}
+
+/// A console input handle, drained via `ReadConsoleInputW` and translated to a
+/// terminal byte stream. `pending` holds bytes a `ReadConsoleInputW` batch
+/// produced that did not fit the guest descriptor of the call that fetched
+/// them.
+struct PortInputConsole {
+    _handle: OwnedHandle,
+    console: ConsoleInput,
+    pending: VecDeque<u8>,
+}
+
+impl PortInputConsole {
+    fn new(handle: OwnedHandle) -> Self {
+        let console = ConsoleInput::new(handle.as_raw_handle());
+        Self {
+            _handle: handle,
+            console,
+            pending: VecDeque::new(),
+        }
+    }
+}
+
+impl PortInput for PortInputConsole {
+    fn read_volatile(&mut self, buf: &mut VolatileSlice) -> io::Result<usize> {
+        if self.pending.is_empty() {
+            let mut bytes = Vec::new();
+            self.console.drain(&mut bytes)?;
+            self.pending.extend(bytes);
+        }
+        if self.pending.is_empty() {
+            return Err(io::Error::from(ErrorKind::WouldBlock));
+        }
+        let n = self.pending.len().min(buf.len());
+        let dst = buf.ptr_guard_mut().as_ptr();
+        for (i, byte) in self.pending.drain(..n).enumerate() {
+            // SAFETY: `dst` guards at least `buf.len() >= n` writable bytes.
+            unsafe { dst.add(i).write_volatile(byte) };
+        }
+        buf.bitmap().mark_dirty(0, n);
+        Ok(n)
+    }
+
+    fn wait_until_readable(&self, stopfd: Option<&EventFd>) {
+        let mut handles = vec![self._handle.as_raw_handle()];
         if let Some(s) = stopfd {
             handles.push(s.as_raw_fd());
         }

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use arch::x86_64::windows::{msr, regs};
 use log::{error, info, warn};
@@ -184,6 +184,45 @@ pub struct Vm {
     /// PIT timer thread's stall watchdog reads it to distinguish a running
     /// guest from one wedged in `WHvRunVirtualProcessor` with interrupts off.
     vcpu_activity: Arc<AtomicU64>,
+    /// Set by the PIT stall watchdog once the vCPU has gone `STALL_TICKS`
+    /// (~2 s) with no progress, cleared as soon as it makes any. The run
+    /// loop only treats a `Canceled` exit as "guest halted for good, end the
+    /// VM" while this is set, so other, benign `cancel_vcpu` callers (the
+    /// idle-IRQ waker below, shutdown) just cause a re-run.
+    stall_confirmed: Arc<AtomicBool>,
+}
+
+/// Wakes the BSP out of a HLT-blocked `WHvRunVirtualProcessor` after a device
+/// interrupt has been requested on it. `WHvRequestInterrupt` alone does not
+/// unblock a halted vCPU on WHP; `WHvCancelRunVirtualProcessor` is the
+/// documented companion. The rate limit keeps a burst of interrupts (e.g.
+/// serial TX-holding-empty during console output) from turning into a
+/// `Canceled`-exit storm, while an interactive keystroke -- far below the
+/// limit -- is delivered on the next run-loop iteration instead of waiting
+/// out the 2 s stall watchdog.
+#[derive(Clone)]
+pub struct IdleIrqWaker {
+    whp_vm: Arc<WhpVm>,
+    last_wake: Option<Instant>,
+}
+
+impl IdleIrqWaker {
+    const MIN_INTERVAL: Duration = Duration::from_millis(5);
+
+    /// Nudge CPU 0. Legacy ISA IRQs are routed to the BSP on the uniprocessor
+    /// guests this backend runs; a spurious cancel of a busy vCPU only costs
+    /// one immediate re-run (RIP is preserved).
+    pub fn wake_bsp(&mut self) {
+        let now = Instant::now();
+        let recent = self
+            .last_wake
+            .is_some_and(|t| now.duration_since(t) < Self::MIN_INTERVAL);
+        if recent {
+            return;
+        }
+        self.last_wake = Some(now);
+        self.whp_vm.cancel_vcpu(0);
+    }
 }
 
 impl Vm {
@@ -206,12 +245,27 @@ impl Vm {
             vcpu_count,
             halted_flags,
             vcpu_activity: Arc::new(AtomicU64::new(0)),
+            stall_confirmed: Arc::new(AtomicBool::new(false)),
         })
     }
 
     /// Shared liveness counter for the stall watchdog. See [`Vm::vcpu_activity`].
     fn vcpu_activity(&self) -> Arc<AtomicU64> {
         self.vcpu_activity.clone()
+    }
+
+    /// See [`Vm::stall_confirmed`].
+    fn stall_confirmed(&self) -> Arc<AtomicBool> {
+        self.stall_confirmed.clone()
+    }
+
+    /// A handle the legacy-IRQ bridge threads use to wake a HLT-blocked BSP
+    /// after requesting a device interrupt on it. See [`IdleIrqWaker`].
+    pub fn idle_irq_waker(&self) -> IdleIrqWaker {
+        IdleIrqWaker {
+            whp_vm: self.whp_vm.clone(),
+            last_wake: None,
+        }
     }
 
     /// Returns the shared halted-state flag for `cpu_id`, set while that vCPU is blocked in
@@ -361,6 +415,7 @@ impl Vm {
         let whp_vm = self.whp_vm.clone();
         let halted = self.halted_flag(cpu_id);
         let activity = self.vcpu_activity();
+        let stall_confirmed = self.stall_confirmed();
         let thread = thread::spawn(move || {
             // Stall watchdog: with the PIT firing GSI2 every 10 ms, a running
             // guest keeps taking exits, so `activity` keeps moving. If it holds
@@ -370,6 +425,11 @@ impl Vm {
             // down). Force that call to return `Canceled` so the run loop can
             // notice and end the VM instead of blocking forever.
             const STALL_TICKS: u32 = 200; // ~2 s at 10 ms/tick
+            // Once a stall is suspected, re-probe only this often (not every
+            // tick): an idle guest that merely took no exits -- a shell waiting
+            // at its prompt -- must be left enough time between forced cancels
+            // to re-enter `WHvRunVirtualProcessor` and prove it is still alive.
+            const STALL_CONFIRM_INTERVAL: u32 = 5; // ~50 ms
             let mut last_activity = activity.load(Ordering::Relaxed);
             let mut stall = 0u32;
 
@@ -389,11 +449,17 @@ impl Vm {
                 if cur != last_activity {
                     last_activity = cur;
                     stall = 0;
+                    stall_confirmed.store(false, Ordering::Relaxed);
                 } else {
                     stall += 1;
-                    if stall >= STALL_TICKS {
-                        // Keep nudging every tick until the run loop returns
-                        // and acts on it (or the guest resumes on its own).
+                    if stall >= STALL_TICKS
+                        && (stall - STALL_TICKS) % STALL_CONFIRM_INTERVAL == 0
+                    {
+                        // A sustained stall: tell the run loop a `Canceled`
+                        // here means "guest wedged", then force one. The run
+                        // loop still requires several spaced confirmations
+                        // before it actually ends the VM.
+                        stall_confirmed.store(true, Ordering::Relaxed);
                         whp_vm.cancel_vcpu(cpu_id);
                     }
                 }
@@ -466,6 +532,10 @@ pub struct Vcpu {
     /// Bumped on every handled WHP exit; read by the PIT thread's stall
     /// watchdog. See [`Vm::vcpu_activity`].
     activity: Arc<AtomicU64>,
+    /// See [`Vm::stall_confirmed`]. Gates the "guest halted for good" check
+    /// so a `Canceled` from a benign `cancel_vcpu` (idle-IRQ wake) doesn't
+    /// tear the VM down.
+    stall_confirmed: Arc<AtomicBool>,
 }
 
 impl Vcpu {
@@ -481,6 +551,7 @@ impl Vcpu {
             io_bus: None,
             is_halted: vm.halted_flag(cpu_id),
             activity: vm.vcpu_activity(),
+            stall_confirmed: vm.stall_confirmed(),
         })
     }
 
@@ -1015,6 +1086,14 @@ impl Vcpu {
         event_receiver: Receiver<VcpuEvent>,
         response_sender: Sender<VcpuResponse>,
     ) {
+        // Consecutive watchdog-forced `Canceled` exits that were still an
+        // interrupts-disabled halt with no progress in between. `is_unresumable_halt`
+        // is a single `RFLAGS.IF` sample and can read 0 transiently even for a
+        // healthy idle guest; only a guest that stays IF-off across several spaced
+        // confirmations is actually finished (post-`poweroff` `cli; hlt`, or a hang).
+        const UNRESUMABLE_CONFIRMATIONS: u32 = 4;
+        let mut unresumable_streak = 0u32;
+
         loop {
             let handlers = DeviceHandlers {
                 mmio_bus: self.mmio_bus.clone().unwrap_or_default(),
@@ -1045,13 +1124,24 @@ impl Vcpu {
                     // `poweroff`/`halt` shut the LAPIC down first, so nothing
                     // will ever wake it. End the vCPU thread so
                     // `Vmm::wait_for_vcpus` returns and the process exits.
-                    if was_canceled && self.is_unresumable_halt() {
-                        info!(
-                            "[vCPU {}] guest halted with interrupts disabled; ending VM",
-                            self.cpu_id
-                        );
-                        let _ = response_sender.send(VcpuResponse::Exited(0));
-                        break;
+                    // `stall_confirmed` distinguishes this from a `Canceled`
+                    // caused by the idle-IRQ waker (a keystroke), which must
+                    // just re-run.
+                    if was_canceled
+                        && self.stall_confirmed.load(Ordering::Relaxed)
+                        && self.is_unresumable_halt()
+                    {
+                        unresumable_streak += 1;
+                        if unresumable_streak >= UNRESUMABLE_CONFIRMATIONS {
+                            info!(
+                                "[vCPU {}] guest halted with interrupts disabled; ending VM",
+                                self.cpu_id
+                            );
+                            let _ = response_sender.send(VcpuResponse::Exited(0));
+                            break;
+                        }
+                    } else {
+                        unresumable_streak = 0;
                     }
                 }
                 Err(e) => {
