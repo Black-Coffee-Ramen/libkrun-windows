@@ -27,3 +27,38 @@ boot/modloop-lts
 # logs/ holds per-job aegis-core stdout/stderr, which can also carry them.
 /aegis-server/mitm/tokens.json
 /aegis-server/logs/
+
+# Guest boot images fetched/built for local VM bring-up and testing.
+# These are large binary blobs, not source, and are reproducible from
+# alpine/build_rootfs_full.sh or an equivalent Alpine netboot download.
+/boot/
+/alpine.iso
+/alpine-virt.iso
+/vmlinux
+/vmlinux-alpine
+/initrd.img
+/initrd-alpine.img
+
+# Ad-hoc debug captures and run logs left over from interactive
+# bring-up/debugging sessions (boot traces, register dumps, build logs).
+/run_*.txt
+/run_*.log
+/build-*.txt
+/build_log.txt
+/*_err.log
+/*_out.log
+/terminal_log.txt
+/errors.txt
+/issues.txt
+/output.txt
+/unique_rips.txt
+/payload.asm
+/payload.bin
+
+# Windows / IDE cruft
+*.pdb
+*.obj
+*.exe
+*.lib
+.vs/
+node_modules/
