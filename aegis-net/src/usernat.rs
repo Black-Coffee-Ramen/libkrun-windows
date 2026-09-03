@@ -46,11 +46,12 @@ use smoltcp::wire::{
 use utils::eventfd::EventFd;
 use utils::windows::{AsRawFd, RawFd};
 
-use super::backend::{ConnectError, NetBackend, ReadError, WriteError};
-use super::dnscache::{self, DnsCache};
-use super::egress::{normalize_host, EgressPolicy};
-use super::sni::{self, SniResult};
-use super::write_virtio_net_hdr;
+use devices::virtio::net::backend::{ConnectError, NetBackend, ReadError, WriteError};
+use devices::virtio::net::write_virtio_net_hdr;
+
+use crate::dnscache::{self, DnsCache};
+use crate::egress::{normalize_host, EgressPolicy};
+use crate::sni::{self, SniResult};
 
 /// Locally-administered MAC (the `02` high nibble marks it as such) for the
 /// virtual gateway this backend answers ARP requests for.
@@ -731,7 +732,7 @@ impl NatEngine {
         // the guest-facing channel rather than routed back through
         // EngineEvent, since building it needs no shared NAT state.
         thread::spawn(move || {
-            let Some(reply_data) = super::icmp_win::echo(dst, &data) else {
+            let Some(reply_data) = crate::icmp_win::echo(dst, &data) else {
                 return;
             };
             let reply = Icmpv4Repr::EchoReply {

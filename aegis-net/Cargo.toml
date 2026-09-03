@@ -1,0 +1,19 @@
+[package]
+name = "aegis-net"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+devices = { package = "krun-devices", version = "=0.1.0-2.0.0-dev", path = "../src/devices", features = ["net"] }
+utils = { package = "krun-utils", version = "=0.1.0-2.0.0-dev", path = "../src/utils" }
+log = "0.4.0"
+rand = "0.9.2"
+
+# Only the `wire` module (packet parsing/serialization) is used, not the
+# iface/socket layers -- same rationale and feature set as krun-devices,
+# which used to build this code directly. See usernat.rs.
+smoltcp = { version = "0.13", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "socket-icmp"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+] }

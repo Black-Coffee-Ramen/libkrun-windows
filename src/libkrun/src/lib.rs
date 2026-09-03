@@ -38,6 +38,7 @@ type RawFd = c_int;
 use std::os::windows::io::BorrowedHandle;
 use std::path::PathBuf;
 use std::slice;
+use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -202,9 +203,9 @@ struct ContextConfig {
     /// Egress rules accumulated via `krun_add_net_egress_rule`, consumed
     /// (and cleared) the next time `krun_add_net_usernat` builds a backend.
     #[cfg(all(windows, feature = "net"))]
-    net_egress_allow: Vec<devices::virtio::net::egress::Cidr>,
+    net_egress_allow: Vec<aegis_net::egress::Cidr>,
     #[cfg(all(windows, feature = "net"))]
-    net_egress_deny: Vec<devices::virtio::net::egress::Cidr>,
+    net_egress_deny: Vec<aegis_net::egress::Cidr>,
     /// Hostname egress rules accumulated via `krun_add_net_egress_host_rule`,
     /// consumed the same way as the CIDR rules above.
     #[cfg(all(windows, feature = "net"))]
@@ -1112,9 +1113,22 @@ pub unsafe extern "C" fn krun_add_net_usernat(
                 let allow_hosts = std::mem::take(&mut cfg.net_egress_allow_hosts);
                 let deny_hosts = std::mem::take(&mut cfg.net_egress_deny_hosts);
                 let gateway_proxy_port = cfg.net_gateway_proxy_port.take();
-                let egress =
-                    devices::virtio::net::egress::EgressPolicy::new(allow, deny, allow_hosts, deny_hosts);
-                create_virtio_net(cfg, VirtioNetBackend::UserNat(egress, gateway_proxy_port), mac, features);
+                let egress = aegis_net::egress::EgressPolicy::new(allow, deny, allow_hosts, deny_hosts);
+                // `VirtioNetBackend::UserNat` can't hold the live backend directly
+                // (it has to stay `Clone`, like every other backend variant, and
+                // the real backend holds live sockets/state that can't be cloned).
+                // This factory closure is what devices::virtio::net::worker calls,
+                // once, when the device actually activates -- same construction
+                // point and timing as before the aegis-net split, just deferred
+                // through a closure instead of calling `UserNat::new` directly.
+                let factory: devices::virtio::net::backend::NetBackendFactory =
+                    Arc::new(move || {
+                        Ok(Box::new(aegis_net::usernat::UserNat::new(
+                            egress.clone(),
+                            gateway_proxy_port,
+                        )?) as Box<dyn devices::virtio::net::backend::NetBackend + Send>)
+                    });
+                create_virtio_net(cfg, VirtioNetBackend::UserNat(factory), mac, features);
                 if enable_dhcp_client {
                     cfg.vmr.dhcp_client = true;
                 }
@@ -1154,7 +1168,7 @@ pub unsafe extern "C" fn krun_add_net_egress_rule(
                 return -libc::EINVAL;
             }
         };
-        let cidr = match devices::virtio::net::egress::Cidr::parse(cidr_str) {
+        let cidr = match aegis_net::egress::Cidr::parse(cidr_str) {
             Ok(c) => c,
             Err(e) => {
                 debug!("Error parsing egress cidr {cidr_str:?}: {e}");

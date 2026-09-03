@@ -42,7 +42,7 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
-use super::egress::{normalize_host, EgressPolicy};
+use crate::egress::{normalize_host, EgressPolicy};
 
 /// TTL clamp. The binding only has to outlive the `connect()` that follows
 /// the lookup by a small margin; it must never pin a stale mapping for

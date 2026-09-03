@@ -15,7 +15,7 @@ use crate::virtio::{
 
 use super::backend::{ReadError, WriteError};
 #[cfg(windows)]
-use super::egress::EgressPolicy;
+use super::backend::NetBackendFactory;
 use super::worker::NetWorker;
 
 use std::cmp;
@@ -76,12 +76,12 @@ pub enum VirtioNetBackend {
     #[cfg(target_os = "linux")]
     Tap(String),
     /// Userspace NAT backend (Windows): a smoltcp-based virtual Ethernet/IP
-    /// stack with DHCP/ARP/NAT, entirely in-process. See `super::usernat`.
-    /// Carries the egress allow/deny policy to enforce on outbound flows,
-    /// plus an optional port on the virtual gateway to hairpin to the
-    /// host's own loopback (see `usernat::NatEngine::gateway_proxy_port`).
+    /// stack with DHCP/ARP/NAT, entirely in-process. Implemented by the
+    /// `aegis-net` crate, which this crate does not depend on -- the caller
+    /// that builds this variant (`krun-libkrun`) supplies a factory closure
+    /// that builds the concrete backend on demand; see `NetBackendFactory`.
     #[cfg(windows)]
-    UserNat(EgressPolicy, Option<u16>),
+    UserNat(NetBackendFactory),
 }
 
 pub struct Net {

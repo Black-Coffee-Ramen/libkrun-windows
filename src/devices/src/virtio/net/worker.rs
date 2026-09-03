@@ -5,8 +5,6 @@ use crate::virtio::net::tap::Tap;
 use crate::virtio::net::unixgram::Unixgram;
 #[cfg(unix)]
 use crate::virtio::net::unixstream::Unixstream;
-#[cfg(windows)]
-use crate::virtio::net::usernat::UserNat;
 use crate::virtio::net::{MAX_BUFFER_SIZE, QUEUE_SIZE};
 use crate::virtio::{DeviceQueue, InterruptTransport};
 
@@ -80,9 +78,7 @@ impl NetWorker {
                 Box::new(Tap::new(tap_name, _vnet_features)?) as Box<dyn NetBackend + Send>
             }
             #[cfg(windows)]
-            VirtioNetBackend::UserNat(egress, gateway_proxy_port) => {
-                Box::new(UserNat::new(egress, gateway_proxy_port)?) as Box<dyn NetBackend + Send>
-            }
+            VirtioNetBackend::UserNat(factory) => factory()?,
         };
 
         Ok(Self {

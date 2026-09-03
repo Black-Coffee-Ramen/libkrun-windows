@@ -71,3 +71,14 @@ pub trait NetBackend {
         0
     }
 }
+
+/// A cheaply-cloneable, deferred constructor for a [`NetBackend`], used by
+/// [`super::device::VirtioNetBackend::UserNat`]. The concrete backend (e.g.
+/// `aegis-net`'s userspace NAT engine) holds live sockets/state and so can't
+/// itself be `Clone`, but `VirtioNetBackend` has to be (`Net::activate`
+/// clones it); this lets the caller that builds the config (`krun-libkrun`)
+/// hand over an opaque, `Clone`-safe way to build the real backend on demand,
+/// without `krun-devices` naming the concrete backend type.
+#[cfg(windows)]
+pub type NetBackendFactory =
+    std::sync::Arc<dyn Fn() -> Result<Box<dyn NetBackend + Send>, ConnectError> + Send + Sync>;

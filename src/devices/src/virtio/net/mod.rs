@@ -11,31 +11,24 @@ const QUEUE_SIZE: u16 = 1024;
 pub const NUM_QUEUES: usize = 2;
 pub static QUEUE_CONFIG: [QueueConfig; NUM_QUEUES] = [QueueConfig::new(QUEUE_SIZE); NUM_QUEUES];
 
-mod backend;
+pub mod backend;
 pub mod device;
-#[cfg(windows)]
-mod dnscache;
-#[cfg(windows)]
-pub mod egress;
-#[cfg(windows)]
-mod icmp_win;
-#[cfg(windows)]
-mod sni;
 #[cfg(target_os = "linux")]
 mod tap;
 #[cfg(unix)]
 mod unixgram;
 #[cfg(unix)]
 mod unixstream;
-#[cfg(windows)]
-mod usernat;
 mod worker;
 
 // https://docs.oasis-open.org/virtio/virtio/v1.1/csprd01/virtio-v1.1-csprd01.html#x1-2050006
 const VNET_HDR_LEN: usize = mem::size_of::<virtio_net_hdr_v1>();
 
 // This initializes to all 0 the virtio_net_hdr part of a buf and return the length of the header
-fn write_virtio_net_hdr(buf: &mut [u8]) -> usize {
+//
+// `pub` because the Windows userspace-NAT backend (`aegis-net`, an external
+// crate) needs it too; every other backend here is in this same crate.
+pub fn write_virtio_net_hdr(buf: &mut [u8]) -> usize {
     buf[0..VNET_HDR_LEN].fill(0);
     VNET_HDR_LEN
 }

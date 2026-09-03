@@ -17,7 +17,7 @@ members = [
     "src/vmm",
     "src/aws_nitro",
     "src/rutabaga_gfx",
-    "src/whp", "test-whp", "krun-bin",
+    "src/whp", "test-whp", "krun-bin", "aegis-net",
 ]
 exclude = ["examples/gtk_display"]
 resolver = "2"
@@ -59,6 +59,7 @@ default-members = [
     "src/whp",
     "test-whp",
     "krun-bin",
+    "aegis-net",
 ]
 
 # vm-memory 0.17.1 enables its "rawfd" feature by default, which hard-fails to compile
