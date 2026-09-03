@@ -3,6 +3,24 @@ name = "krun-bin"
 version = "0.1.0"
 edition = "2021"
 
+# Two binary targets built from the exact same, unmodified src/main.rs: this
+# file already is the direct Rust -> libkrun.dll (extern "C") -> VMM -> WHP ->
+# Linux VM path, with no HTTP/RPC/server of any kind in between (see
+# aegis-server/README.md, which calls this "the closest thing to aegis-core
+# in this repo"). `krun-bin` is kept as its own target, unchanged, so nothing
+# that already references krun-bin.exe (aegis-server's AEGIS_CORE_CMD
+# default, build.ps1, demo.ps1, run_boot_only.ps1, run_egress_test.ps1,
+# alpine/demo_acceptance_test.py) needs to change. `aegis-core` is an
+# additional, identically-built binary that gives that same path a name
+# matching the intended architecture.
+[[bin]]
+name = "krun-bin"
+path = "src/main.rs"
+
+[[bin]]
+name = "aegis-core"
+path = "src/main.rs"
+
 [dependencies]
 # `blk` is needed so the libkrun.dll built alongside krun-bin exports
 # krun_add_disk/krun_set_root_disk_remount, which krun-bin's --disk flag calls.
